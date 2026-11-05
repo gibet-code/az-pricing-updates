@@ -10,6 +10,7 @@ import pandas as pd
 
 from core.units_of_measure import get_unit_price
 from core.usage_data import UsageMetadata
+from pricing_updates.shared import pricing_rules
 from pricing_updates.price_impact import impact
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,7 @@ class PriceEvolutionResult:
     price_protection_enabled: bool
     # The dashboard hides the Business entity filter when no mapping was added.
     business_entity_provided: bool = True
+    reservation_details: pd.DataFrame | None = None
 
 
 PRICE_EVOLUTION_EFFECTIVE_MONTH = pd.Timestamp("2027-02-01")
@@ -337,11 +339,11 @@ def _add_price_evolution_base_prices(
     vm_pricesheet: pd.DataFrame,
     contract_type: Literal["ea", "mca"],
 ) -> pd.DataFrame:
-    return impact.add_base_prices_in_usage_unit(
+    return pricing_rules.add_base_prices_in_usage_unit(
         vm_report,
         vm_pricesheet,
         contract_type,
-        policy=impact.BasePricePolicy.RI_PAYG_FALLBACK,
+        policy=pricing_rules.BasePricePolicy.RI_PAYG_FALLBACK,
         context="VM RI price evolution",
     )
 
@@ -653,6 +655,8 @@ def _build_price_evolution_projection(
     horizon_months: int,
     fiscal_year_start_month: int,
     price_protection_enabled: bool = False,
+    *,
+    detail_rows: list[dict[str, Any]] | None = None,
 ) -> tuple[pd.DataFrame, pd.Timestamp, pd.Timestamp]:
     if usage_metadata.usage_end_date is None:
         raise ValueError(
@@ -683,6 +687,7 @@ def _build_price_evolution_projection(
     for source_number, (_, row) in enumerate(ri_report.iterrows()):
         cohort = _prepare_price_evolution_cohort(row)
         for selected_fallback in PRICE_EVOLUTION_FALLBACKS:
+            previous_detail: dict[str, Any] | None = None
             for month in months:
                 calculation = _calculate_price_evolution_month(
                     cohort,
@@ -729,6 +734,29 @@ def _build_price_evolution_projection(
                         ),
                     }
                 )
+                if detail_rows is not None:
+                    if (
+                        previous_detail is not None
+                        and previous_detail["ProjectedMonthlyCost"]
+                        == calculation.projected_cost
+                        and previous_detail["ImpactDriver"] == calculation.impact_driver
+                    ):
+                        previous_detail["ForecastEndMonth"] = month
+                    else:
+                        previous_detail = {
+                            **projection_rows[-1],
+                            "ForecastEndMonth": month,
+                            "SourceLineId": f"RI-{source_number + 1}",
+                            **{
+                                column: row.get(column)
+                                for column in (
+                                    "ReservationId", "ProductOrderId",
+                                    "ReservationExpirationDate", "MeterId",
+                                    "MeterName", "ChargeType",
+                                )
+                            },
+                        }
+                        detail_rows.append(previous_detail)
 
     if crossing_commitments:
         logger.warning(
@@ -869,6 +897,7 @@ def build_price_evolution(
     fiscal_year_start_month: int,
     contract_type: Literal["ea", "mca"],
     price_protection_enabled: bool,
+    include_reservation_details: bool = False,
 ) -> PriceEvolutionResult:
     """Build a forecast from selected RI usage.
 
@@ -886,6 +915,9 @@ def build_price_evolution(
             vm_pricesheet,
             contract_type,
         )
+    detail_rows: list[dict[str, Any]] | None = (
+        [] if include_reservation_details else None
+    )
     projection, forecast_start, forecast_end = (
         _build_price_evolution_projection(
             enriched,
@@ -893,6 +925,7 @@ def build_price_evolution(
             horizon_months,
             fiscal_year_start_month,
             price_protection_enabled,
+            detail_rows=detail_rows,
         )
     )
     chart_data = _build_price_evolution_chart_data(projection)
@@ -905,4 +938,7 @@ def build_price_evolution(
         fiscal_year_start_month=fiscal_year_start_month,
         price_protection_enabled=price_protection_enabled,
         business_entity_provided="BusinessEntity" in ri_report.columns,
+        reservation_details=(
+            pd.DataFrame(detail_rows) if detail_rows is not None else None
+        ),
     )

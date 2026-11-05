@@ -1,53 +1,67 @@
-"""Convert one or more Azure pricesheet CSV files to a single Parquet file.
+"""Stream price-sheet CSVs into a new Parquet file or directory.
 
-Usage
------
-    python -m scripts.convert_pricesheet_to_parquet <input> <output.parquet>
-
-``<input>`` may be a single CSV file, a directory containing CSV files, or a
-glob pattern. All loading, schema normalization and contract-type detection
-is delegated to :func:`core.pricesheet.load_pricesheet`.
+Run as ``python -m scripts.convert_pricesheet_to_parquet INPUT OUTPUT`` or import
+``convert_pricesheet_to_parquet``. A .parquet output combines inputs; other paths
+produce one Parquet per CSV. Neither mode removes source CSVs or deduplicates.
 """
 
-import argparse
-import logging
+from __future__ import annotations
+
 import sys
-from time import perf_counter
+from pathlib import Path
 
-from core.pricesheet import load_pricesheet
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from core import pricesheet
+from scripts._parquet_conversion import (
+    DEFAULT_BLOCK_SIZE_MB,
+    ContractSchema,
+    ConversionResult,
+    ConvertedFile,
+    OutputType,
+    conversion_main,
+    convert_csvs,
+)
+
+__all__ = ["convert_pricesheet_to_parquet", "ConversionResult", "ConvertedFile", "main"]
 
 
-def convert_pricesheet_to_parquet(input_path: str, output_path: str) -> None:
-    t0 = perf_counter()
-    df = load_pricesheet(
-        path=input_path,
-        source_format="csv",
-        cache_path_directory=None,
+def convert_pricesheet_to_parquet(
+    input_path: str | Path,
+    output_path: str | Path,
+    block_size_mb: int = DEFAULT_BLOCK_SIZE_MB,
+    row_group_size: int = 1_000_000,
+    compression: str | None = "snappy",
+    *,
+    output_type: OutputType = "auto",
+) -> ConversionResult:
+    """Convert CSVs without analysis transformations, returning published paths.
+
+    ``output_type`` is auto/file/directory. File mode requires .parquet and
+    combines rows; directory mode preserves relative CSV paths. Loader schemas
+    supply types and date formats. Inputs are never removed. Existing outputs
+    raise FileExistsError; invalid data/options raise ValueError; I/O failures
+    raise OSError. Failed jobs are retained under the output parent's .tmp.
+    """
+    schemas = {
+        "ea": ContractSchema(
+            pricesheet._PRICESHEET_EA_MARKER, pricesheet.EA_COLUMN_DTYPES,
+            pricesheet.EA_COLUMN_SYNONYMS, (pricesheet.EA_DATE_FORMAT,),
+        ),
+        "mca": ContractSchema(
+            pricesheet._PRICESHEET_MCA_MARKER, pricesheet.MCA_COLUMN_DTYPES,
+            pricesheet.MCA_COLUMN_SYNONYMS, pricesheet.MCA_DATE_FORMATS,
+        ),
+    }
+    return convert_csvs(
+        input_path, output_path, schemas, output_type=output_type,
+        block_size_mb=block_size_mb, row_group_size=row_group_size, compression=compression,
     )
-    logging.info("Loaded %d row(s) from %s in %.1fs",
-                 len(df), input_path, perf_counter() - t0)
-
-    t1 = perf_counter()
-    df.to_parquet(output_path, index=False)
-    logging.info("Wrote %s in %.1fs", output_path, perf_counter() - t1)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Convert Azure pricesheet CSV(s) to a single Parquet file.",
-    )
-    parser.add_argument("input", help="CSV file, directory of CSVs, or glob pattern.")
-    parser.add_argument("output", help="Destination .parquet file path.")
-    parser.add_argument("-v", "--verbose", action="store_true", help="Verbose logging.")
-    args = parser.parse_args(argv)
-
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(levelname)s %(name)s: %(message)s",
-    )
-
-    convert_pricesheet_to_parquet(args.input, args.output)
-    return 0
+    return conversion_main(convert_pricesheet_to_parquet, "Stream price-sheet CSVs to Parquet.", argv)
 
 
 if __name__ == "__main__":

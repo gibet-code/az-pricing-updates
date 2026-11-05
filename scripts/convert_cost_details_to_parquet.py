@@ -1,0 +1,68 @@
+"""Stream cost details CSVs into a new Parquet file or directory.
+
+Run as ``python -m scripts.convert_cost_details_to_parquet INPUT OUTPUT`` or
+import ``convert_cost_details_to_parquet``. A .parquet output combines inputs;
+other paths produce one Parquet per CSV. Source CSVs are never removed.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from core import usage_data
+from scripts._parquet_conversion import (
+    DEFAULT_BLOCK_SIZE_MB,
+    ContractSchema,
+    ConversionResult,
+    ConvertedFile,
+    OutputType,
+    conversion_main,
+    convert_csvs,
+)
+
+__all__ = ["convert_cost_details_to_parquet", "ConversionResult", "ConvertedFile", "main"]
+
+
+def convert_cost_details_to_parquet(
+    input_path: str | Path,
+    output_path: str | Path,
+    block_size_mb: int = DEFAULT_BLOCK_SIZE_MB,
+    row_group_size: int = 1_000_000,
+    compression: str | None = "snappy",
+    *,
+    output_type: OutputType = "auto",
+) -> ConversionResult:
+    """Convert CSVs and return published paths, contract type and row counts.
+
+    ``output_type`` is auto/file/directory. File mode requires .parquet and
+    combines rows; directory mode preserves relative CSV paths. Loader schemas
+    supply types and date formats. Inputs are never removed. Existing outputs
+    raise FileExistsError; invalid data/options raise ValueError; I/O failures
+    raise OSError. Failed jobs are retained under the output parent's .tmp.
+    """
+    schemas = {
+        "ea": ContractSchema(
+            usage_data._USAGE_EA_MARKER, usage_data.EA_COLUMN_DTYPES,
+            usage_data.EA_COLUMN_SYNONYMS, (usage_data.EA_DATE_FORMAT,),
+        ),
+        "mca": ContractSchema(
+            usage_data._USAGE_MCA_MARKER, usage_data.MCA_COLUMN_DTYPES,
+            usage_data.MCA_COLUMN_SYNONYMS, (usage_data.MCA_DATE_FORMAT,),
+        ),
+    }
+    return convert_csvs(
+        input_path, output_path, schemas, output_type=output_type,
+        block_size_mb=block_size_mb, row_group_size=row_group_size, compression=compression,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    return conversion_main(convert_cost_details_to_parquet, "Stream cost details CSVs to Parquet.", argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Impact Explorer - Experimental</title>
+<style>
+:root{font:14px/1.45 "Segoe UI",Arial,sans-serif;color:#193247;background:#f3f6fa}
+*{box-sizing:border-box}body{margin:0;padding:24px}h1{font-size:25px;margin:0}h2{font-size:18px;margin:0 0 12px}
+p{margin:8px 0;color:#526579}button,select,input{font:inherit;padding:7px;border:1px solid #b8c6d3;border-radius:4px;background:white;color:inherit}
+button{cursor:pointer}button:disabled{cursor:default;opacity:.5}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #ffbd42}
+header,.panel-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.badge{font-size:12px;background:#fff0c2;padding:3px 8px;border-radius:4px}.panel{background:white;border:1px solid #dce4ec;border-radius:8px;padding:18px;margin-top:18px}
+.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}.field{display:flex;flex-direction:column;gap:4px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-top:18px}
+.card{background:white;border:1px solid #dce4ec;border-top:4px solid #1976b9;border-radius:6px;padding:16px}.card.ri{border-top-color:#7956b0}
+.card.total{border-top-color:#193247}.card .value{font-size:26px;font-weight:650;margin-top:6px}.sub{color:#526579;font-size:12px}
+.warning{color:#8c5300;background:#fff4db;padding:10px;border-radius:4px}.error{color:#a12020;background:#fff0f0;padding:12px;margin-top:12px}
+.scroll{overflow:auto;max-height:420px}#chart{overflow:auto}#chart svg{display:block;width:100%;height:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid #e4eaf0}
+th{position:sticky;top:0;background:#edf3f9;font-weight:600;z-index:1}.num{text-align:right;font-variant-numeric:tabular-nums}
+.negative{color:#197747}.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12px;max-height:160px;overflow:auto;margin:8px 0 12px}.legend span{display:inline-flex;align-items:center;max-width:380px;overflow-wrap:anywhere}.dot{display:inline-block;flex-shrink:0;width:10px;height:10px;margin-right:5px}
+.pager{display:flex;gap:12px;justify-content:flex-end;align-items:center;margin-top:12px}details{margin-top:20px}li{margin:6px 0}
+</style>
+</head>
+<body>
+<header><div><h1>Impact Explorer <span class="badge">Experimental</span></h1>
+<p>Additional cost over the selected period, compared with constant reference-month costs.</p></div>
+<div><button id="reload" type="button">Reload data</button> <button id="reset" type="button">Reset filters</button></div></header>
+<p id="loadStatus" class="sub" role="status">Initializing dashboard...</p>
+<div id="error" class="error" role="alert" hidden></div>
+<section class="panel filters" aria-label="Report filters">
+<label class="field">From month<input id="start" type="month"></label>
+<label class="field">Through month<input id="end" type="month"></label>
+<label class="field">Timeline<select id="resolution"><option value="month">Monthly</option><option value="fiscal">Fiscal year</option></select></label>
+<label class="field">Scope<select id="scope"><option value="">All</option><option>Non-RI</option><option>RI</option></select></label>
+<label class="field">Impact type<select id="type"></select></label>
+<label class="field">Business entity<select id="entity"></select></label>
+<label class="field">Subscription<select id="subscription"></select></label>
+<label class="field">RI renewal scenario<select id="scenario"></select></label>
+</section>
+<p id="period" aria-live="polite"></p>
+<div class="cards">
+<article class="card"><div>Non-RI additional cost</div><div class="value" id="nonri">-</div><div class="sub">Selected period total</div></article>
+<article class="card ri"><div>RI cost change</div><div class="value" id="ri">-</div><div class="sub">Includes renewal / repricing effects</div></article>
+<article class="card total"><div>Combined cost change</div><div class="value" id="total">-</div><div class="sub">Selected period total, not a monthly rate</div></article>
+</div>
+<p id="coverage" class="warning" hidden></p>
+<section class="panel"><div class="panel-head"><h2>Impact over time</h2>
+<label>Legend grouped by <select id="chartGroup">
+<option value="ImpactScope">RI / Non-RI</option><option value="ImpactType">Impact type</option>
+<option value="BusinessEntity">Business entity</option><option value="SubscriptionId">Subscription</option>
+</select></label></div>
+<div id="chartLegend" class="legend" aria-label="Chart legend"></div>
+<div id="chart"></div></section>
+<section class="panel">
+<div class="panel-head"><h2>Breakdown - selected period totals</h2>
+<label>Group by <select id="group">
+<option value="BusinessEntity">Business entity</option><option value="SubscriptionId">Subscription</option>
+<option value="ImpactType">Impact type</option><option value="ImpactScope">RI / Non-RI</option>
+</select></label></div>
+<div class="scroll"><table><thead><tr><th>Group</th><th class="num">Non-RI</th><th class="num">RI</th><th class="num">Total</th><th class="num">Unpriced line-months</th></tr></thead>
+<tbody id="breakdown"></tbody></table></div></section>
+<section class="panel">
+<div class="panel-head"><div><h2>Impacted source lines</h2><p>One row per contributing usage line, summed over selected months. A reservation can cover several subscriptions or meters.</p></div>
+<label>Search <input id="search" type="search" placeholder="Reservation, subscription, meter..."></label></div>
+<div class="scroll"><table><thead><tr>
+<th>Scope</th><th>Type</th><th>Entity</th><th>Subscription</th><th>Service / meter</th><th>Reservation</th><th>Reservation ID</th><th>Expires</th>
+<th>First affected month*</th><th class="num">Period reference cost</th><th class="num">Period projected cost</th><th class="num">Period cost change</th><th>Traceability</th>
+</tr></thead><tbody id="details"></tbody></table></div>
+<div class="pager"><span id="pageInfo"></span><button id="previous" type="button">Previous</button><button id="next" type="button">Next</button></div>
+<p class="sub">* First affected month within the selected period. Unpriced amounts are unavailable, not zero. Reservation IDs and source lines are available in Impact Explorer Data.</p>
+</section>
+<details><summary>Scope, comparison basis and assumptions</summary><ul>
+<li>Non-RI uses the existing calculated price-update impact from February 2027, with flat reference-month usage. Storage and VM reservation charges are excluded from this part.</li>
+<li>Non-RI source lines are stored once, with an impact start month. Selected-period costs are calculated dynamically from the number of applicable months; no identical monthly source rows are generated.</li>
+<li>RI includes VM reservation usage and unused commitment. Cost change is projected cost minus historical RI cost: it includes renewal / repricing, not solely the announced increase. Only one renewal scenario is included at a time.</li>
+<li>Regional and v1-v2 are the existing source classifications. No announced update - renewal only covers RI lines without either announced update classification; costs can still change at renewal. Type filters classify the workload; they do not isolate the price increase from renewal effects.</li>
+<li>Reference and projected costs cover analysed source lines only, not the entire Azure bill. Monthly quantities stay constant; there is no demand forecast or month-length normalization. Savings Plan impact assumes sufficient additional commitment to keep the workload covered.</li>
+<li>RI expiration and retirement follow the existing forecast rules (expiration from the first of its month). Fiscal years are named by their ending year; partial years show covered months out of 12.</li>
+<li>Unused or unassigned commitments retain their existing allocation. Legacy workbooks may lack some reservation identities; those totals remain visible and are explicitly marked.</li>
+<li>Experimental embedded dashboard format, observed from a Copilot-generated workbook. Requires a compatible Excel version. All data and scripts are embedded; no external service is called.</li>
+<li>Independent tool, not a Microsoft service or product. Indicative estimates only; validate before budgeting or commercial decisions.</li>
+</ul></details>
+<script>
+"use strict";
+const CONFIG = __IMPACT_EXPLORER_CONFIG__;
+const REQUIRED = ["ForecastMonth","ForecastEndMonth","ImpactStartMonth","FiscalYear","ImpactScope","ImpactType","BusinessEntity","SubscriptionId","SubscriptionName","FallbackPolicy","SourceLineId","ReferenceMonthlyCost","ProjectedMonthlyCost","MonthlyImpact","UnpricedCohortCount"];
+const cash = new Intl.NumberFormat("en-GB",{style:"currency",currency:CONFIG.currency,maximumFractionDigits:2});
+function esc(value){return String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function numeric(value){
+  if(value===null||value===undefined||String(value).trim()==="")return null;
+  const parsed=Number(value);if(!Number.isFinite(parsed))throw new Error("A dashboard monetary value is not numeric.");return parsed;
+}
+function parseData(matrix){
+  if(!Array.isArray(matrix)||matrix.length<2||!matrix.every(Array.isArray))throw new Error("The dashboard data binding is empty or invalid.");
+  const headers=matrix[0].map(String);
+  if(REQUIRED.some(c=>!headers.includes(c)))throw new Error("The dashboard data binding is missing required columns.");
+  return matrix.slice(1).filter(values=>values.some(v=>v!==null&&v!=="")).map(values=>{
+    const row=Object.fromEntries(headers.map((key,i)=>[key,values[i]??null]));
+    for(const key of ["ReferenceMonthlyCost","ProjectedMonthlyCost","MonthlyImpact","UnpricedCohortCount"])row[key]=numeric(row[key]);
+    if(row.ReferenceMonthlyCost===null||row.UnpricedCohortCount===null)throw new Error("Missing baseline cost or pricing coverage.");
+    if(["ForecastMonth","ForecastEndMonth","ImpactStartMonth"].some(key=>!/^\d{4}-(0[1-9]|1[0-2])$/.test(row[key])))throw new Error("Invalid forecast or impact month.");
+    if(row.ForecastMonth>row.ForecastEndMonth)throw new Error("Forecast start exceeds forecast end.");
+    if(!["Non-RI","RI"].includes(row.ImpactScope))throw new Error("Invalid impact scope.");
+    if(row.UnpricedCohortCount>0){row.ProjectedMonthlyCost=null;row.MonthlyImpact=null;}
+    else if(row.ProjectedMonthlyCost===null||row.MonthlyImpact===null)throw new Error("An unmarked projection has missing prices.");
+    return row;
+  });
+}
+function clipRows(rows,start,end){
+  return rows.filter(row=>row.ForecastMonth<=end&&row.ForecastEndMonth>=start).map(row=>({
+    ...row,ForecastMonth:row.ForecastMonth<start?start:row.ForecastMonth,
+    ForecastEndMonth:row.ForecastEndMonth>end?end:row.ForecastEndMonth
+  }));
+}
+function selectRows(rows,filters){
+  return clipRows(rows.filter(r=>(r.ImpactScope!=="RI"||r.FallbackPolicy===filters.scenario)
+    &&(!filters.scope||r.ImpactScope===filters.scope)&&(!filters.type||r.ImpactType===filters.type)
+    &&(!filters.entity||r.BusinessEntity===filters.entity)&&(!filters.subscription||r.SubscriptionId===filters.subscription)),filters.start,filters.end);
+}
+function monthCount(start,end){
+  const [startYear,startMonth]=start.split("-").map(Number),[endYear,endMonth]=end.split("-").map(Number);
+  return Math.max(0,(endYear-startYear)*12+endMonth-startMonth+1);
+}
+function totals(rows){
+  const result={nonri:0,ri:0,total:0,reference:0,projected:0,unpriced:0,nonriMissing:0,riMissing:0,affected:false,first:""};
+  for(const row of rows){
+    const months=monthCount(row.ForecastMonth,row.ForecastEndMonth);
+    const impactStart=row.ImpactStartMonth>row.ForecastMonth?row.ImpactStartMonth:row.ForecastMonth;
+    const impactedMonths=monthCount(impactStart,row.ForecastEndMonth);
+    result.reference+=row.ReferenceMonthlyCost*months;
+    result.unpriced+=row.UnpricedCohortCount*months;
+    if(row.UnpricedCohortCount>0)result[row.ImpactScope==="RI"?"riMissing":"nonriMissing"]+=row.UnpricedCohortCount*months;
+    if(row.MonthlyImpact!==null){
+      const impact=row.MonthlyImpact*impactedMonths;
+      result.total+=impact;result[row.ImpactScope==="RI"?"ri":"nonri"]+=impact;
+      result.projected+=row.ProjectedMonthlyCost*impactedMonths+row.ReferenceMonthlyCost*(months-impactedMonths);
+    }
+    if(row.UnpricedCohortCount>0||(impactedMonths>0&&Math.abs(row.MonthlyImpact??0)>0.00001)){
+      const first=row.UnpricedCohortCount>0?row.ForecastMonth:impactStart;
+      result.affected=true;if(!result.first||first<result.first)result.first=first;
+    }
+  }
+  return result;
+}
+function grouped(rows,key){
+  const groups=new Map();
+  for(const row of rows){const value=String(row[key]??"Unknown");if(!groups.has(value))groups.set(value,[]);groups.get(value).push(row);}
+  return [...groups].map(([value,items])=>({key:value,rows:items,...totals(items)}));
+}
+function monthsBetween(start,end){
+  const months=[];let [year,month]=start.split("-").map(Number);const [lastYear,lastMonth]=end.split("-").map(Number);
+  while(year<lastYear||(year===lastYear&&month<=lastMonth)){months.push(`${year}-${String(month).padStart(2,"0")}`);if(++month===13){year++;month=1;}}
+  return months;
+}
+function fiscalYear(month){
+  const [year,m]=month.split("-").map(Number);return "FY"+(year+(CONFIG.fiscalStartMonth!==1&&m>=CONFIG.fiscalStartMonth?1:0));
+}
+function periodGroups(rows,start,end,resolution,seriesKey="ImpactScope"){
+  const axis=new Map();
+  for(const month of monthsBetween(start,end)){const key=resolution==="fiscal"?fiscalYear(month):month;if(!axis.has(key))axis.set(key,[]);axis.get(key).push(month);}
+  return [...axis].map(([key,months])=>{
+    const selected=clipRows(rows,months[0],months[months.length-1]);
+    return {key,label:key+(resolution==="fiscal"&&months.length<12?` (${months.length}/12 months)`:""),...totals(selected),
+      segments:grouped(selected,seriesKey).map(group=>({key:group.key,value:group.total,unpriced:group.unpriced}))};
+  });
+}
+function chartSeries(data,key,allRows=data){
+  if(!["ImpactScope","ImpactType","BusinessEntity","SubscriptionId"].includes(key))throw new Error("Unsupported timeline legend grouping.");
+  const allKeys=[...new Set(allRows.map(row=>String(row[key]??"Unknown")))].sort();
+  const order=key==="ImpactScope"?["Non-RI","RI"]:key==="ImpactType"?["Regional","v1-v2"]:allKeys;
+  const ranks=new Map(order.map((value,index)=>[value,index]));
+  const colorIndices=new Map(allKeys.map((value,index)=>[value,index]));
+  const rank=value=>ranks.get(value)??order.length;
+  const representatives=new Map(data.map(row=>[String(row[key]??"Unknown"),row]));
+  return [...representatives].sort(([a],[b])=>rank(a)-rank(b)||a.localeCompare(b)).map(([value,row])=>{
+    const index=colorIndices.get(value);
+    const color=key==="ImpactScope"?(value==="RI"?"#7956b0":"#1976b9")
+      :key==="ImpactType"?(value==="Regional"?"#1976b9":value==="v1-v2"?"#7956b0":"#b7791f")
+      :`hsl(${Math.round((index*137.508+205)%360)},62%,43%)`;
+    return {key:value,label:key==="SubscriptionId"?`${row.SubscriptionName} (${value})`:value,color};
+  });
+}
+function amount(value,missing){return missing>0?`Incomplete (${cash.format(value)} priced)`:cash.format(value);}
+async function readBinding(read,timeoutMs=30000){
+  let timer;
+  try{
+    return await Promise.race([
+      Promise.resolve().then(read),
+      new Promise((resolve,reject)=>{timer=setTimeout(()=>reject(new Error("Excel did not return a data range within 30 seconds. Use Reload data to retry.")),timeoutMs);})
+    ]);
+  }finally{clearTimeout(timer);}
+}
+async function loadBoundData(read,bindings,onProgress){
+  const matrix=[];
+  for(let index=0;index<bindings.length;index++){
+    const binding=bindings[index];
+    const raw=await readBinding(()=>read(binding.key));
+    const part=typeof raw==="string"?JSON.parse(raw):raw;
+    if(!Array.isArray(part)||!part.every(Array.isArray)||part.length!==binding.rows){
+      throw new Error(`Excel returned an incomplete data range (${binding.key}): expected ${binding.rows} rows, received ${Array.isArray(part)?part.length:"invalid data"}.`);
+    }
+    matrix.push(...part);
+    onProgress(matrix.length-1,index+1,bindings.length);
+  }
+  return matrix;
+}
+let rows=[],filtered=[],detailGroups=[],page=0,refreshNumber=0,dataReady=false;
+let loadError=null;
+let activeRefresh=null;
+const pageSize=25;
+function element(id){return document.getElementById(id);}
+function loading(active){
+  for(const control of document.querySelectorAll(".filters input,.filters select,#reset,#chartGroup,#group,#search"))control.disabled=active;
+}
+function showError(error){
+  console.error("Impact Explorer:",error);element("error").textContent=error.message;element("error").hidden=false;
+  for(const id of ["nonri","ri","total"])element(id).textContent="-";
+  for(const id of ["chart","chartLegend","breakdown","details","coverage","pageInfo","period"])element(id).textContent="";
+  element("previous").disabled=true;element("next").disabled=true;
+}
+function options(id,field,all=true){
+  const select=element(id),previous=select.value;
+  const values=[...new Set(rows.map(r=>String(r[field])))].sort((a,b)=>a.localeCompare(b));
+  select.innerHTML=(all?'<option value="">All</option>':"")+values.map(value=>{
+    const row=rows.find(r=>String(r[field])===value);
+    const label=field==="SubscriptionId"?`${row.SubscriptionName} (${value})`:value;
+    return `<option value="${esc(value)}">${esc(label)}</option>`;
+  }).join("");
+  if(values.includes(previous))select.value=previous;
+}
+function reset(){
+  if(!dataReady){if(loadError)showError(loadError);return;}
+  const start=rows.reduce((value,row)=>row.ForecastMonth<value?row.ForecastMonth:value,rows[0].ForecastMonth);
+  const end=rows.reduce((value,row)=>row.ForecastEndMonth>value?row.ForecastEndMonth:value,rows[0].ForecastEndMonth);
+  element("start").value=start;element("end").value=end;
+  for(const id of ["start","end"]){element(id).min=start;element(id).max=end;}
+  for(const id of ["scope","type","entity","subscription"])element(id).value="";
+  element("scenario").value=[...element("scenario").options].some(o=>o.value==="RI 3Y")?"RI 3Y":element("scenario").options[0].value;
+  element("resolution").value="month";element("chartGroup").value="ImpactScope";element("group").value="BusinessEntity";element("search").value="";page=0;render();
+}
+function render(){
+  if(!dataReady){if(loadError)showError(loadError);return;}
+  try{
+    const filters=Object.fromEntries(["start","end","scope","type","entity","subscription","scenario"].map(id=>[id,element(id).value]));
+    if(!filters.start||!filters.end||filters.start>filters.end)throw new Error("Choose a valid month range: From must not exceed Through.");
+    if(filters.start<element("start").min||filters.end>element("end").max)throw new Error("Choose months within the available forecast horizon.");
+    if(!filters.scenario)throw new Error("Select exactly one RI renewal scenario.");
+    filtered=selectRows(rows,filters);const result=totals(filtered);
+    element("error").hidden=true;element("nonri").textContent=amount(result.nonri,result.nonriMissing);
+    element("ri").textContent=amount(result.ri,result.riMissing);element("total").textContent=amount(result.total,result.unpriced);
+    element("period").textContent=`${filters.start} through ${filters.end} inclusive | ${monthsBetween(filters.start,filters.end).length} months | ${CONFIG.currency} | RI scenario: ${filters.scenario}${filtered.length?"":" | No matching source lines"}`;
+    const unavailable=filtered.filter(r=>r.ImpactScope==="RI"&&r.Traceability==="Reservation identity unavailable").length;
+    element("coverage").hidden=!result.unpriced&&!unavailable;
+    element("coverage").textContent=(result.unpriced?`${result.unpriced} unpriced source-line months: totals are incomplete; charts show priced contributions only. `:"")+(unavailable?`${unavailable} RI source intervals lack reservation identity; their costs are retained.`:"");
+    const chartKey=element("chartGroup").value;
+    renderChart(
+      periodGroups(filtered,filters.start,filters.end,element("resolution").value,chartKey),
+      chartSeries(filtered,chartKey,rows)
+    );
+    renderBreakdown();page=0;renderDetails();
+  }catch(error){showError(error);}
+}
+function renderChart(periods,series){
+  const width=Math.max(760,periods.length*65+100),height=310,left=85,bottom=70,top=20,plotHeight=height-bottom-top;
+  const low=Math.min(0,...periods.map(p=>p.segments.reduce((sum,segment)=>sum+Math.min(segment.value,0),0)));
+  const high=Math.max(0,...periods.map(p=>p.segments.reduce((sum,segment)=>sum+Math.max(segment.value,0),0)));
+  const span=high-low||1,y=value=>top+(high-value)/span*plotHeight,step=(width-left-20)/periods.length;
+  const grouping=element("chartGroup").selectedOptions[0].textContent;
+  let svg=`<svg viewBox="0 0 ${width} ${height}" style="min-width:${width}px" role="img" aria-label="Additional cost over time, stacked by ${esc(grouping)}; all periods shown">`;
+  for(let i=0;i<=4;i++){const value=low+span*i/4,yy=y(value);svg+=`<line x1="${left}" x2="${width-10}" y1="${yy}" y2="${yy}" stroke="#dce4ec"/><text x="${left-8}" y="${yy+4}" text-anchor="end" font-size="10">${esc(cash.format(value))}</text>`;}
+  periods.forEach((period,i)=>{
+    const x=left+i*step+step*.2;let positive=0,negative=0;
+    const segments=new Map(period.segments.map(segment=>[segment.key,segment]));
+    for(const item of series){
+      const segment=segments.get(item.key);if(!segment)continue;
+      const value=segment.value,base=value>=0?positive:negative;
+      svg+=`<rect x="${x}" y="${y(Math.max(base,base+value))}" width="${step*.6}" height="${Math.abs(value)/span*plotHeight}" fill="${item.color}"><title>${esc(period.label)} | ${esc(item.label)}: ${esc(amount(value,segment.unpriced))}</title></rect>`;
+      if(value>=0)positive+=value;else negative+=value;
+    }
+    if(period.unpriced)svg+=`<text x="${x+step*.3}" y="14" fill="#9b5b00" text-anchor="middle">?</text>`;
+    svg+=`<text transform="translate(${x+step*.3},${height-bottom+17}) rotate(-35)" text-anchor="end" font-size="11">${esc(period.label)}</text>`;
+  });
+  element("chartLegend").innerHTML=series.map(item=>`<span title="${esc(item.label)}"><i class="dot" style="background:${item.color}"></i>${esc(item.label)}</span>`).join("")||"No matching groups.";
+  element("chart").innerHTML=svg+"</svg>";
+}
+function renderBreakdown(){
+  const key=element("group").value,groups=grouped(filtered,key).sort((a,b)=>Math.abs(b.total)-Math.abs(a.total));
+  element("breakdown").innerHTML=groups.map(group=>{
+    const label=key==="SubscriptionId"?`${group.rows[0].SubscriptionName} (${group.key})`:group.key;
+    return `<tr><td>${esc(label)}</td><td class="num">${esc(amount(group.nonri,group.nonriMissing))}</td><td class="num">${esc(amount(group.ri,group.riMissing))}</td><td class="num">${esc(amount(group.total,group.unpriced))}</td><td class="num">${group.unpriced}</td></tr>`;
+  }).join("")||'<tr><td colspan="5">No matching source lines.</td></tr>';
+}
+function renderDetails(){
+  if(!element("error").hidden)return;
+  const search=element("search").value.trim().toLowerCase();
+  detailGroups=grouped(filtered,"SourceLineId").filter(group=>group.affected&&(!search||group.rows.some(row=>Object.values(row).some(value=>String(value??"").toLowerCase().includes(search))))).sort((a,b)=>Math.abs(b.total)-Math.abs(a.total));
+  const pages=Math.max(1,Math.ceil(detailGroups.length/pageSize));page=Math.min(page,pages-1);
+  element("details").innerHTML=detailGroups.slice(page*pageSize,(page+1)*pageSize).map(group=>{
+    const row=group.rows[0],fields=[row.ImpactScope,row.ImpactType,row.BusinessEntity,row.SubscriptionName,
+      `${row.Service} / ${row.VMSize!=="Unknown"?row.VMSize:row.MeterName||row.MeterId}`,row.ReservationName,row.ReservationId,row.ReservationExpirationDate,group.first];
+    return "<tr>"+fields.map(value=>`<td>${esc(value)}</td>`).join("")
+      +`<td class="num">${esc(cash.format(group.reference))}</td><td class="num">${group.unpriced?"Unavailable":esc(cash.format(group.projected))}</td><td class="num">${esc(amount(group.total,group.unpriced))}</td><td>${esc(row.Traceability)}</td></tr>`;
+  }).join("")||'<tr><td colspan="13">No impacted lines match these filters.</td></tr>';
+  element("pageInfo").textContent=`${detailGroups.length} source lines | Page ${page+1} of ${pages}`;
+  element("previous").disabled=page===0;element("next").disabled=page>=pages-1;
+}
+function refresh(){
+  if(activeRefresh)return activeRefresh;
+  activeRefresh=refreshData().finally(()=>{activeRefresh=null;});
+  return activeRefresh;
+}
+async function refreshData(){
+  const request=++refreshNumber;
+  dataReady=false;loadError=null;loading(true);
+  element("error").hidden=true;element("loadStatus").textContent="Waiting for Excel to return the projection data...";
+  for(const id of ["nonri","ri","total"])element(id).textContent="-";
+  for(const id of ["chart","chartLegend","breakdown","details","coverage","pageInfo","period"])element(id).textContent="";
+  try{
+    if(typeof window.getDataBindingValue!=="function")throw new Error("This Excel version does not expose the dashboard data binding. See Impact Explorer Data for source values.");
+    const matrix=await loadBoundData(
+      key=>window.getDataBindingValue(key),CONFIG.bindings,
+      (count,part,total)=>{element("loadStatus").textContent=`Loading Excel data: ${count} of ${CONFIG.dataRows} source rows (${part}/${total} ranges).`;}
+    );
+    if(request!==refreshNumber)return;
+    element("loadStatus").textContent="Excel returned data; validating projection rows...";
+    if(matrix.length!==CONFIG.dataRows+1)throw new Error("Excel returned an incomplete projection dataset.");
+    rows=parseData(matrix);
+    dataReady=true;
+    options("type","ImpactType");options("entity","BusinessEntity");options("subscription","SubscriptionId");
+    const scenarios=[...new Set(rows.filter(r=>r.ImpactScope==="RI").map(r=>r.FallbackPolicy))].sort();
+    element("scenario").innerHTML=scenarios.map(value=>`<option>${esc(value)}</option>`).join("");
+    loading(false);reset();element("loadStatus").textContent=`Loaded ${rows.length} source rows from Excel.`;
+  }catch(error){if(request===refreshNumber){dataReady=false;filtered=[];loadError=error;element("loadStatus").textContent="Data loading failed.";showError(error);}}
+}
+if(typeof document!=="undefined"){
+  for(const id of ["start","end","resolution","scope","type","entity","subscription","scenario","chartGroup","group"])element(id).addEventListener("change",render);
+  element("search").addEventListener("input",()=>{page=0;renderDetails();});
+  element("reset").addEventListener("click",reset);
+  element("reload").addEventListener("click",refresh);
+  element("previous").addEventListener("click",()=>{page--;renderDetails();});
+  element("next").addEventListener("click",()=>{page++;renderDetails();});
+  window.addEventListener("dataBindingKeyChanged",event=>{if(event.detail&&CONFIG.bindings.some(binding=>binding.key===event.detail.key))refresh();});
+  refresh();
+}
+</script>
+</body>
+</html>

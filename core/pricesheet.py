@@ -127,6 +127,7 @@ MCA_COLUMN_DTYPES: dict = {
     'BillingProfileName': 'category',
     # --- low/medium-cardinality dimensions: stored as category to save memory ---
     'ServiceFamily':      'category',
+    'ProductOrderName':   'category',
     # --- high-cardinality identifiers (continued) ---
     'Product':            'str',
     'ProductId':          'str',

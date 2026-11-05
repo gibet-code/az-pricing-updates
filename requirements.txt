@@ -1,7 +1,12 @@
 azure-core
 azure-identity
+azure-mgmt-compute
 azure-mgmt-resourcegraph
+azure-monitor-querymetrics
+numpy
 openpyxl
 pandas
 pyarrow
 requests
+rich
+urllib3

@@ -1,12 +1,13 @@
 """Report regional and legacy VM price-change impacts from Azure usage data.
 
 Usage:
-    python -m pricing_updates.impact_report <usage-file> \
+    python -m pricing_updates.impact_report --usage-details <usage-path> \
         --output <report.xlsx> \
         [--reservation-inventory <reservedInstances.csv>] \
         [--pricesheet <pricesheet-path>] \
         [--price-protection] \
         [--ri-price-evolution] \
+        [--experimental-impact-dashboard] \
         [--ri-price-evolution-horizon-months <months>] \
         [--ri-price-evolution-fiscal-year-start-month <month>] \
         [--cache-dir <directory>] \
@@ -29,80 +30,69 @@ from typing import Literal
 
 from azure.identity import AzureCliCredential
 
+from pricing_updates.shared import pricing_rules
+from pricing_updates.shared.cli import (
+    BUSINESS_ENTITY_HELP, BUSINESS_ENTITY_METHODS, cache_directory,
+    path_argument, xlsx_output,
+)
 from pricing_updates.price_impact import data, excel, impact, ri_evolution
 
 
 logger = logging.getLogger(__name__)
 
-BUSINESS_ENTITY_METHODS = {
-    "ea_department_name": "use_ea_department_name_from_billing_api",
-    "management_group_hierarchy_level_0": (
-        "use_management_group_hierarchy_level_0"
-    ),
-    "management_group_hierarchy_level_1": (
-        "use_management_group_hierarchy_level_1"
-    ),
-    "management_group_hierarchy_level_2": (
-        "use_management_group_hierarchy_level_2"
-    ),
-    "management_group_hierarchy_level_3": (
-        "use_management_group_hierarchy_level_3"
-    ),
-    "management_group_hierarchy_level_4": (
-        "use_management_group_hierarchy_level_4"
-    ),
-    "management_group_hierarchy_level_5": (
-        "use_management_group_hierarchy_level_5"
-    ),
-    "management_group_hierarchy_level_6": (
-        "use_management_group_hierarchy_level_6"
-    ),
-}
-
-
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "usage_file",
-        type=Path,
+    parser = argparse.ArgumentParser(
+        description="Estimate regional and legacy VM price changes from local EA/MCA amortized usage.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Use one complete calendar month as the forecast reference; other periods produce a warning.\n"
+            "No Azure login is needed unless business-entity mapping is requested.\n"
+            f"{BUSINESS_ENTITY_HELP}\n\n"
+            "Example:\n"
+            "  python -m pricing_updates.impact_report --usage-details usage.parquet --output impact.xlsx"
+        ),
+    )
+    inputs = parser.add_argument_group("Inputs and output")
+    pricing = parser.add_argument_group("Pricing and forecasts")
+    reporting = parser.add_argument_group("Reporting and caching")
+    inputs.add_argument(
+        "--usage-details", required=True, metavar="PATH",
+        type=path_argument,
         help="Usage CSV, Parquet file, directory, or glob to load.",
     )
-    parser.add_argument(
+    inputs.add_argument(
         "--output",
-        type=Path,
+        type=xlsx_output, metavar="XLSX",
         required=True,
         help="Path of the Excel workbook to create.",
     )
-    parser.add_argument(
+    inputs.add_argument(
         "--reservation-inventory",
-        type=Path,
+        type=path_argument, metavar="CSV",
         help=(
-            "Optional Azure reservation inventory CSV used to add purchase "
-            "and expiration dates and fill missing reservation VM sizes. "
-            "Adds a Reservations tab with original inventory columns "
-            "except Deep link to reservation. Includes all "
-            "reservation types and statuses. "
-            "Only amortized usage without Purchase or Refund rows is supported."
+            "Azure reservation inventory CSV; required for RI forecasting. "
+            "Enriches reservation dates and VM sizes. Requires amortized usage "
+            "without Purchase or Refund rows."
         ),
     )
-    parser.add_argument(
+    inputs.add_argument(
         "--pricesheet",
-        type=Path,
+        type=path_argument, metavar="PATH",
         help=(
-            "Optional Azure pricesheet file, directory, or glob. Matching "
-            "Storage and Virtual Machines MeterId rows are written to "
-            "dedicated pricesheet tabs."
+            "EA/MCA pricesheet CSV/Parquet file, directory or glob matching the usage contract. "
+            "Required for price protection and RI forecasting; also adds pricesheet tabs."
         ),
     )
-    parser.add_argument(
+    pricing.add_argument(
         "--price-protection",
         action="store_true",
         help=(
             "Apply EA or MCA PAYG BasePrice protection to Storage and Virtual "
-            "Machines impact calculations. Requires --pricesheet."
+            "Machines usage and forecast PAYG fallbacks. Requires --pricesheet. "
+            "Unavailable caps leave calculations unprotected with statuses/warnings."
         ),
     )
-    parser.add_argument(
+    pricing.add_argument(
         "--ri-price-evolution",
         dest="price_evolution",
         action="store_true",
@@ -112,50 +102,55 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Requires --pricesheet and --reservation-inventory."
         ),
     )
-    parser.add_argument(
+    reporting.add_argument(
+        "--experimental-impact-dashboard",
+        action="store_true",
+        help=(
+            "Add an experimental interactive Impact Explorer tab and monthly "
+            "source data, including reservation identities. Requires "
+            "--ri-price-evolution. Existing report tabs are unchanged."
+        ),
+    )
+    pricing.add_argument(
         "--ri-price-evolution-horizon-months",
         dest="price_evolution_horizon_months",
         type=int,
-        default=18,
+        default=None, metavar="MONTHS",
         help=(
             "Number of monthly periods in the RI price-evolution forecast "
-            "(default: 18)."
+            "(default: 18). Requires --ri-price-evolution."
         ),
     )
-    parser.add_argument(
+    pricing.add_argument(
         "--ri-price-evolution-fiscal-year-start-month",
         dest="fiscal_year_start_month",
         type=int,
         choices=range(1, 13),
-        default=1,
+        default=None,
         metavar="MONTH",
         help=(
             "First month of the RI forecast fiscal year, from 1 (January) to 12 "
-            "(December). Default: 1."
+            "(December). Default: 1. Requires --ri-price-evolution."
         ),
     )
-    parser.add_argument(
+    reporting.add_argument(
         "--cache-dir",
-        type=Path,
+        type=cache_directory, metavar="DIR",
         help=(
             "Optional shared cache directory for parsed usage and "
             "pricesheets, reused between runs on the same inputs. Caching "
             "is disabled by default."
         ),
     )
-    parser.add_argument(
+    reporting.add_argument(
         "--business-entity-method",
-        choices=tuple(BUSINESS_ENTITY_METHODS),
+        choices=tuple(BUSINESS_ENTITY_METHODS), metavar="METHOD",
         help=(
-            "Optionally add BusinessEntity to the Storage and Virtual "
-            "Machines sheets. Use ea_department_name for the current EA "
-            "department, or management_group_hierarchy_level_0 through "
-            "management_group_hierarchy_level_6 for the selected management "
-            "group level. Subscriptions without the selected level are "
-            "reported as Unknown."
+            "Add current Azure business-entity enrichment. Requires az login and "
+            "hierarchy access. Unmapped subscriptions remain Unknown; disabled by default."
         ),
     )
-    parser.add_argument(
+    reporting.add_argument(
         "--keep-no-impact-details",
         action="store_true",
         help=(
@@ -165,6 +160,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     args = parser.parse_args(argv)
+    if not args.price_evolution and (
+        args.price_evolution_horizon_months is not None
+        or args.fiscal_year_start_month is not None
+    ):
+        parser.error("RI horizon and fiscal-year options require --ri-price-evolution.")
+    if args.price_evolution_horizon_months is None:
+        args.price_evolution_horizon_months = 18
+    if args.fiscal_year_start_month is None:
+        args.fiscal_year_start_month = 1
+    if args.experimental_impact_dashboard and not args.price_evolution:
+        parser.error("--experimental-impact-dashboard requires --ri-price-evolution.")
     if args.price_protection and args.pricesheet is None:
         parser.error("--price-protection requires --pricesheet.")
     if args.price_evolution and args.pricesheet is None:
@@ -173,12 +179,6 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--ri-price-evolution requires --reservation-inventory.")
     if args.price_evolution_horizon_months < 1:
         parser.error("--ri-price-evolution-horizon-months must be at least 1.")
-    if (
-        args.cache_dir is not None
-        and args.cache_dir.exists()
-        and not args.cache_dir.is_dir()
-    ):
-        parser.error("--cache-dir must be a directory.")
     return args
 
 
@@ -240,12 +240,12 @@ def _log_phase(phase: str, operation: str) -> Generator[None, None, None]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
     _configure_logging()
     logging.getLogger("azure").setLevel(logging.WARNING)
 
     started = perf_counter()
     with _log_phase("validate", "Validating requested options"):
-        args = _parse_args(argv)
         cache_dir: Path | None = args.cache_dir
         usage_cache_dir = cache_dir / "usage" if cache_dir is not None else None
         logger.info(
@@ -254,6 +254,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         price_evolution_enabled = bool(
             getattr(args, "price_evolution", False)
+        )
+        experimental_dashboard = bool(
+            getattr(args, "experimental_impact_dashboard", False)
         )
         logger.info(
             "[validate] Optional work: %s",
@@ -264,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
                     ("pricesheet", args.pricesheet is not None),
                     ("price protection", args.price_protection),
                     ("RI forecast", price_evolution_enabled),
+                    ("experimental dashboard", experimental_dashboard),
                     ("business entities", args.business_entity_method is not None),
                 )
             ),
@@ -294,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.price_protection or price_evolution_enabled:
         with _log_phase("validate", "Detecting the usage contract"):
             detected_contract_type = data.get_usage_contract_type(
-                str(args.usage_file)
+                str(args.usage_details)
             )
             if detected_contract_type not in {"ea", "mca"}:
                 raise ValueError(
@@ -306,9 +310,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.price_protection:
                 price_protection_contract_type = pricing_contract_type
             logger.info("[validate] Detected %s usage contract", pricing_contract_type)
-    with _log_phase("usage", f"Loading Storage usage from {args.usage_file}"):
+    with _log_phase("usage", f"Loading Storage usage from {args.usage_details}"):
         storage_usage, usage_metadata = data.load_storage_usage(
-            args.usage_file,
+            args.usage_details,
             price_protection_contract_type=price_protection_contract_type,
             cache_dir=usage_cache_dir,
         )
@@ -330,9 +334,9 @@ def main(argv: list[str] | None = None) -> int:
                     f"{pricing_contract_type} -> "
                     f"{metadata_contract_type}."
                 )
-    with _log_phase("usage", f"Loading VM usage from {args.usage_file}"):
+    with _log_phase("usage", f"Loading VM usage from {args.usage_details}"):
         vm_usage = data.load_vm_usage(
-            args.usage_file,
+            args.usage_details,
             include_offer_id=pricing_contract_type == "ea",
             include_product_order_name=(
                 pricing_contract_type == "mca"
@@ -402,10 +406,6 @@ def main(argv: list[str] | None = None) -> int:
                 usage_metadata,
                 pricesheet_metadata,
             )
-            storage_report = impact.add_reservable_status(
-                storage_report,
-                storage_pricesheet_report,
-            )
             logger.info(
                 "[pricesheet] Selected %d Storage and %d VM price rows",
                 len(storage_pricesheet_report), len(vm_pricesheet_report),
@@ -450,11 +450,11 @@ def main(argv: list[str] | None = None) -> int:
                 ri_report, vm_pricesheet_report,
             )
             if args.price_protection:
-                impact.validate_base_price_columns(
+                pricing_rules.validate_base_price_columns(
                     ri_report,
                     vm_pricesheet_report,
                     pricing_contract_type,
-                    policy=impact.BasePricePolicy.RI_PAYG_FALLBACK,
+                    policy=pricing_rules.BasePricePolicy.RI_PAYG_FALLBACK,
                     context="RI price evolution",
                 )
     if args.business_entity_method is not None:
@@ -498,6 +498,7 @@ def main(argv: list[str] | None = None) -> int:
                 ),
                 contract_type=pricing_contract_type,
                 price_protection_enabled=args.price_protection,
+                include_reservation_details=experimental_dashboard,
             )
             logger.info(
                 "[forecast] Produced %d projection rows and %d chart-data rows "
@@ -532,6 +533,28 @@ def main(argv: list[str] | None = None) -> int:
             ),
             len(vm_pricesheet_report) if vm_pricesheet_report is not None else 0,
         )
+    if experimental_dashboard:
+        with _log_phase("dashboard", "Building Impact Explorer"):
+            from pricing_updates.price_impact import dashboard
+
+            if price_evolution_result is None:
+                raise ValueError("Impact Explorer requires an RI forecast.")
+            dashboard_data = dashboard.build_dashboard_data(
+                storage_report,
+                vm_report,
+                price_evolution_result,
+                reservation_inventory=reservation_inventory,
+            )
+            dashboard.add_dashboard(
+                args.output,
+                dashboard_data,
+                pricing_currency=pricing_currency,
+                fiscal_year_start_month=args.fiscal_year_start_month,
+            )
+            logger.info(
+                "[dashboard] Added Impact Explorer with %d source rows",
+                len(dashboard_data),
+            )
     logger.info(
         "[complete] Report written to %s (%.2fs total)",
         args.output.resolve(), perf_counter() - started,
