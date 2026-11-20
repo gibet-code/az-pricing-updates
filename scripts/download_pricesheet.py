@@ -412,6 +412,8 @@ def _check_output_writable(output: Path) -> None:
 
 
 def _require_new_output(output: Path) -> None:
+    if os.path.normcase(output.name) == os.path.normcase(".tmp"):
+        raise ValueError("Output directory name '.tmp' is reserved for temporary staging; choose another name")
     if os.path.lexists(output):
         raise FileExistsError(f"Output destination already exists: '{output}'; choose a new directory")
 
@@ -554,6 +556,14 @@ def _download(
             logging.warning("Partial download retained at %s", temporary)
 
 
+def _is_reserved_windows_name(name: str) -> bool:
+    # Check on every platform without pathlib's removed is_reserved() API.
+    return re.fullmatch(
+        r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3]",
+        name.partition(".")[0].rstrip(" ").upper(),
+    ) is not None
+
+
 def _extract_zip(archive_path: Path, destination: Path) -> int:
     with zipfile.ZipFile(archive_path) as archive:
         files: list[tuple[zipfile.ZipInfo, Path]] = []
@@ -566,7 +576,7 @@ def _extract_zip(archive_path: Path, destination: Path) -> int:
                 or any(
                     part in {".", ".."} or part.endswith((" ", "."))
                     or re.search(r'[<>:"|?*]', part)
-                    or PureWindowsPath(part).is_reserved()
+                    or _is_reserved_windows_name(part)
                     for part in path.parts
                 )
                 or stat.S_ISLNK(info.external_attr >> 16)

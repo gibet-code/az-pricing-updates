@@ -21,6 +21,9 @@ Two cross-cutting options:
   matches the loose ``otherAliases`` (city names, airport codes, …).
 - ``passthrough_on_miss`` (default ``False``): on an unmatched value return
   ``None``. Set ``True`` to return the original value unchanged instead.
+- ``input_vocabulary`` (default ``None``): restrict matching to one
+  vocabulary's canonical values and its own aliases. This is independent
+  of the output ``target`` and excludes loose aliases.
 """
 from __future__ import annotations
 
@@ -50,6 +53,7 @@ def uniformize_location_values(
     strict: bool = True,
     passthrough_on_miss: bool = False,
     context: str = "uniformize_location_values",
+    input_vocabulary: RegionVocabulary | None = None,
 ) -> list[str | None]:
     """Translate an iterable of region labels into ``target`` vocabulary.
 
@@ -74,6 +78,12 @@ def uniformize_location_values(
     context : str
         Short label included in the unmatched-values WARNING (typically the
         caller's column or source name).
+    input_vocabulary : RegionVocabulary, optional
+        Restrict inputs to this vocabulary's canonical values and aliases.
+        ARM accepts only mapping keys and ``armLocationAliases``; meter
+        accepts meter names and ``meterRegionAliases``; display accepts
+        display names only. Loose aliases are excluded even if strict=False.
+        Omit to preserve the existing multi-vocabulary lookup.
 
     Returns
     -------
@@ -81,7 +91,10 @@ def uniformize_location_values(
         Translated values, in the same order as ``values``.
     """
     target_key = RegionVocabulary(target).value
-    lookup, forward = _mapping.get_indexes(strict=strict)
+    input_key = (
+        RegionVocabulary(input_vocabulary).value if input_vocabulary is not None else None
+    )
+    lookup, forward = _mapping.get_indexes(strict=strict, input_vocabulary=input_key)
 
     out: list[str | None] = []
     unmatched: set[str] = set()
@@ -123,6 +136,7 @@ def _translate_one(
     strict: bool,
     passthrough_on_miss: bool,
     context: str,
+    input_vocabulary: RegionVocabulary | None = None,
 ) -> str | None:
     return uniformize_location_values(
         [value],
@@ -130,11 +144,13 @@ def _translate_one(
         strict=strict,
         passthrough_on_miss=passthrough_on_miss,
         context=context,
+        input_vocabulary=input_vocabulary,
     )[0]
 
 
 def to_arm_location_value(
     value: str | None, *, strict: bool = True, passthrough_on_miss: bool = False,
+    input_vocabulary: RegionVocabulary | None = None,
 ) -> str | None:
     """Translate a single label to its canonical ARM location id."""
     return _translate_one(
@@ -143,11 +159,13 @@ def to_arm_location_value(
         strict=strict,
         passthrough_on_miss=passthrough_on_miss,
         context="to_arm_location_value",
+        input_vocabulary=input_vocabulary,
     )
 
 
 def to_meter_region_value(
     value: str | None, *, strict: bool = True, passthrough_on_miss: bool = False,
+    input_vocabulary: RegionVocabulary | None = None,
 ) -> str | None:
     """Translate a single label to its canonical billing meter region."""
     return _translate_one(
@@ -156,11 +174,13 @@ def to_meter_region_value(
         strict=strict,
         passthrough_on_miss=passthrough_on_miss,
         context="to_meter_region_value",
+        input_vocabulary=input_vocabulary,
     )
 
 
 def to_display_name_value(
     value: str | None, *, strict: bool = True, passthrough_on_miss: bool = False,
+    input_vocabulary: RegionVocabulary | None = None,
 ) -> str | None:
     """Translate a single label to its canonical display name."""
     return _translate_one(
@@ -169,6 +189,7 @@ def to_display_name_value(
         strict=strict,
         passthrough_on_miss=passthrough_on_miss,
         context="to_display_name_value",
+        input_vocabulary=input_vocabulary,
     )
 
 
@@ -178,6 +199,7 @@ def resolve_location_values(
     target: RegionVocabulary = RegionVocabulary.ARM_LOCATION,
     strict: bool = True,
     context: str = "resolve_location_values",
+    input_vocabulary: RegionVocabulary | None = None,
 ) -> list[str]:
     """Strictly resolve region labels, raising on any that cannot be matched.
 
@@ -192,7 +214,7 @@ def resolve_location_values(
     values : Iterable[str | None]
         Region labels to resolve (ARM ids, meter regions, display names, or
         aliases). Order and duplicates are preserved in the output.
-    target, strict :
+    target, strict, input_vocabulary :
         See :func:`uniformize_location_values`.
     context : str
         Short label included in the :class:`ValueError` message (typically the
@@ -216,6 +238,7 @@ def resolve_location_values(
         strict=strict,
         passthrough_on_miss=False,
         context=context,
+        input_vocabulary=input_vocabulary,
     )
     unmatched = [
         label for label, value in zip(labels, resolved) if value is None
@@ -224,9 +247,8 @@ def resolve_location_values(
         raise ValueError(
             f"{context}: {len(unmatched)} region label(s) could not be "
             f"resolved to {RegionVocabulary(target).value}: {unmatched}. "
-            "Provide ARM location ids (e.g. 'northeurope'), billing meter "
-            "regions (e.g. 'EU North'), or display names (e.g. 'North "
-            "Europe')."
+            "Allowed input vocabulary: "
+            f"{RegionVocabulary(input_vocabulary).value if input_vocabulary is not None else 'ARM ids, meter regions, or display names'}."
         )
     return [value for value in resolved if value is not None]
 
@@ -237,10 +259,12 @@ def resolve_location_value(
     target: RegionVocabulary = RegionVocabulary.ARM_LOCATION,
     strict: bool = True,
     context: str = "resolve_location_value",
+    input_vocabulary: RegionVocabulary | None = None,
 ) -> str:
     """Strictly resolve a single region label (see :func:`resolve_location_values`)."""
     return resolve_location_values(
         [value], target=target, strict=strict, context=context,
+        input_vocabulary=input_vocabulary,
     )[0]
 
 
@@ -252,6 +276,7 @@ def translate_location_column(
     target: RegionVocabulary = RegionVocabulary.ARM_LOCATION,
     strict: bool = True,
     passthrough_on_miss: bool = False,
+    input_vocabulary: RegionVocabulary | None = None,
 ) -> pd.DataFrame:
     """Translate a DataFrame location column into ``target`` vocabulary.
 
@@ -268,7 +293,7 @@ def translate_location_column(
     target_column : str, optional
         Column to write the translated values into. Defaults to
         ``source_column``.
-    target, strict, passthrough_on_miss :
+    target, strict, passthrough_on_miss, input_vocabulary :
         See :func:`uniformize_location_values`.
     """
     df = df.copy()
@@ -278,6 +303,7 @@ def translate_location_column(
         strict=strict,
         passthrough_on_miss=passthrough_on_miss,
         context=f"translate_location_column({source_column!r})",
+        input_vocabulary=input_vocabulary,
     )
     df[target_column or source_column] = pd.array(mapped, dtype="string")
     return df

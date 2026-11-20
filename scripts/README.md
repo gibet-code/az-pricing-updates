@@ -88,6 +88,9 @@ downloaded CSV. Add `--csv` to keep CSV output instead:
 python -m scripts.download_cost_details --month 202610 --metric amortized --output ".\exports\cost-details-csv" --csv
 ```
 
+The output directory must not already exist. The name `.tmp` is reserved for
+temporary staging and cannot be used as the output directory name.
+
 Downloaded Parquet directories can be passed directly to analysis tools.
 No separate conversion step is needed.
 

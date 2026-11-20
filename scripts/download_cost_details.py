@@ -62,7 +62,7 @@ import re
 import sys
 from dataclasses import dataclass
 from datetime import date
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
@@ -87,7 +87,7 @@ class _Part:
         if (
             not filename or filename.endswith((" ", "."))
             or re.search(r'[/\\<>:"|?*\x00-\x1f\x7f]', filename)
-            or PureWindowsPath(filename).is_reserved()
+            or billing._is_reserved_windows_name(filename)
             or Path(filename).suffix.casefold() not in {"", ".csv"}
         ):
             raise ValueError("Cost-details blob URL must contain a safe CSV filename")

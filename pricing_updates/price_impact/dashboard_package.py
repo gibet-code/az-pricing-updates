@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from html import escape
 from itertools import chain
 from numbers import Real
@@ -40,11 +41,11 @@ def _append_element(
     return element
 
 
-def _drawing_xml() -> str:
+def _drawing_xml(title: str = SHEET_NAME) -> str:
     def frame(namespace: str, prefix: str, relationship: str) -> str:
         return (
             '<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr>'
-            '<xdr:cNvPr id="2" name="Impact Explorer"/><xdr:cNvGraphicFramePr/>'
+            f'<xdr:cNvPr id="2" name="{escape(title, quote=True)}"/><xdr:cNvGraphicFramePr/>'
             '</xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/>'
             '<a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic>'
             f'<a:graphicData uri="{namespace}"><{prefix}:chart '
@@ -79,9 +80,9 @@ def _relationships(entries: list[tuple[str, str, str]]) -> str:
     )
 
 
-def _write_data_sheet(archive: ZipFile, data: pd.DataFrame) -> None:
+def _write_data_sheet(archive: ZipFile, data: pd.DataFrame, stem: str = STEM) -> None:
     last_column = get_column_letter(len(data.columns))
-    with archive.open(f"xl/worksheets/{STEM}.xml", "w") as stream:
+    with archive.open(f"xl/worksheets/{stem}.xml", "w") as stream:
         stream.write((
             f'<worksheet xmlns="{MAIN_NS}"><dimension ref="A1:{last_column}{len(data)+1}"/>'
             '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" '
@@ -95,7 +96,9 @@ def _write_data_sheet(archive: ZipFile, data: pd.DataFrame) -> None:
                 if value is None or pd.isna(value):
                     continue
                 reference = f"{get_column_letter(column)}{row_number}"
-                if isinstance(value, Real) and not isinstance(value, bool):
+                if isinstance(value, bool):
+                    cells.append(f'<c r="{reference}" t="b"><v>{int(value)}</v></c>')
+                elif isinstance(value, Real):
                     if not math.isfinite(float(value)):
                         raise ValueError(f"Non-finite dashboard value at {reference}.")
                     cells.append(f'<c r="{reference}"><v>{float(value)}</v></c>')
@@ -124,6 +127,31 @@ def add_dashboard(
         raise ValueError("Impact Explorer requires 1 to 1,048,575 data rows.")
     if not 1 <= fiscal_year_start_month <= 12:
         raise ValueError("Fiscal year start month must be between 1 and 12.")
+    html = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
+    add_html_dashboard(
+        workbook_path, data,
+        html=html.replace("__IMPACT_EXPLORER_CONFIG__", "__DASHBOARD_CONFIG__"),
+        config={"currency": pricing_currency, "fiscalStartMonth": fiscal_year_start_month},
+        sheet_name=SHEET_NAME, data_sheet_name=DATA_SHEET_NAME, stem=STEM,
+    )
+
+
+def add_html_dashboard(
+    workbook_path: Path,
+    data: pd.DataFrame,
+    *,
+    html: str,
+    config: dict[str, object],
+    sheet_name: str,
+    data_sheet_name: str,
+    stem: str,
+) -> None:
+    """Append an embedded dashboard and chunked snapshot, preserving existing ZIP parts."""
+    if len(data) > 1_048_575 or not len(data.columns):
+        raise ValueError(f"{sheet_name} requires columns and at most 1,048,575 data rows.")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", stem):
+        raise ValueError("Dashboard package stem must be alphanumeric.")
+    SHEET_NAME, DATA_SHEET_NAME, STEM = sheet_name, data_sheet_name, stem
     chunks = [
         (start, min(start + BINDING_MAX_ROWS - 1, len(data) + 1))
         for start in range(1, len(data) + 2, BINDING_MAX_ROWS)
@@ -132,14 +160,12 @@ def add_dashboard(
         {"key": f"projection{index}", "rows": end - start + 1}
         for index, (start, end) in enumerate(chunks)
     ]
-    config = json.dumps({
-        "currency": pricing_currency,
-        "fiscalStartMonth": fiscal_year_start_month,
+    serialized_config = json.dumps({
+        **config,
         "bindings": bindings,
         "dataRows": len(data),
     }).replace("<", "\\u003c")
-    html = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
-    html = html.replace("__IMPACT_EXPLORER_CONFIG__", config)
+    html = html.replace("__DASHBOARD_CONFIG__", serialized_config)
     temporary_path: Path | None = None
     try:
         with ZipFile(workbook_path) as source:
@@ -148,9 +174,10 @@ def add_dashboard(
             sheets = workbook.getElementsByTagNameNS(MAIN_NS, "sheets")[0]
             existing = sheets.getElementsByTagNameNS(MAIN_NS, "sheet")
             if any(s.getAttribute("name") in (SHEET_NAME, DATA_SHEET_NAME) for s in existing):
-                raise ValueError("This workbook already contains an Impact Explorer.")
+                article = "an" if SHEET_NAME[0].lower() in "aeiou" else "a"
+                raise ValueError(f"This workbook already contains {article} {SHEET_NAME}.")
             if any(STEM in name for name in source.namelist()):
-                raise ValueError("Workbook already contains Impact Explorer package parts.")
+                raise ValueError(f"Workbook already contains {SHEET_NAME} package parts.")
             sheet_id = max(int(s.getAttribute("sheetId")) for s in existing) + 1
             defined = workbook.getElementsByTagNameNS(MAIN_NS, "definedNames")
             if defined:
@@ -188,9 +215,9 @@ def add_dashboard(
             for offset, (title, kind) in enumerate((
                 (SHEET_NAME, "chartsheet"), (DATA_SHEET_NAME, "worksheet"),
             )):
-                rel_id = f"rIdImpactExplorer{offset}"
+                rel_id = f"rId{STEM[0].upper() + STEM[1:]}{offset}"
                 if rel_id in rel_ids:
-                    raise ValueError("Impact Explorer relationship ID already exists.")
+                    raise ValueError(f"{SHEET_NAME} relationship ID already exists.")
                 sheet = _append_element(
                     sheets, "sheet", {"name": title, "sheetId": str(sheet_id + offset)},
                 )
@@ -230,7 +257,7 @@ def add_dashboard(
                 f"xl/chartsheets/_rels/{STEM}.xml.rels": _relationships([
                     ("rId1", f"{REL_NS}/drawing", f"../drawings/{STEM}.xml"),
                 ]),
-                f"xl/drawings/{STEM}.xml": _drawing_xml(),
+                f"xl/drawings/{STEM}.xml": _drawing_xml(SHEET_NAME),
                 f"xl/drawings/_rels/{STEM}.xml.rels": _relationships([
                     ("rId1", "http://schemas.microsoft.com/office/2014/relationships/chartEx",
                      f"../charts/{STEM}.xml"),
@@ -255,8 +282,8 @@ def add_dashboard(
                 f"xl/charts/{STEM}Fallback.xml": (
                     f'<c:chartSpace xmlns:c="{CHART_NS}" xmlns:a="{DRAWING_NS}">'
                     '<c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p>'
-                    '<a:r><a:t>Impact Explorer requires a compatible Excel version. '
-                    'Source data is available in Impact Explorer Data.</a:t></a:r>'
+                    f'<a:r><a:t>{escape(SHEET_NAME)} requires a compatible Excel version. '
+                    f'Source data is available in {escape(DATA_SHEET_NAME)}.</a:t></a:r>'
                     '</a:p></c:rich></c:tx></c:title><c:plotArea><c:layout/>'
                     '<c:pieChart><c:varyColors val="1"/></c:pieChart>'
                     '</c:plotArea><c:plotVisOnly val="1"/></c:chart></c:chartSpace>'
@@ -273,7 +300,7 @@ def add_dashboard(
                     )
                 for path, content in parts.items():
                     target.writestr(path, content.encode("utf-8"))
-                _write_data_sheet(target, data)
+                _write_data_sheet(target, data, STEM)
         os.replace(temporary_path, workbook_path)
     finally:
         if temporary_path is not None and temporary_path.exists():
