@@ -92,6 +92,7 @@ EA_COLUMN_DTYPES: dict = {
     'PartNumber':             'str',
     'MeterId':                'str',
     # --- low/medium-cardinality dimensions: stored as category to save memory ---
+    'AccountId':              'category',
     'ServiceFamily':          'category',
     'MeterCategory':          'category',
     'MeterSubCategory':       'category',
@@ -105,6 +106,7 @@ EA_COLUMN_DTYPES: dict = {
     # --- low-cardinality codes and enumerations ---
     'BillingCurrency':        'category',
     'ResourceLocation':       'category',
+    'ResourceLocationNormalized': 'category',
     'AvailabilityZone':       'category',
     'ConsumedService':        'category',
     # --- high-cardinality resource identifiers: kept as str ---
@@ -246,8 +248,10 @@ MCA_DATE_FORMAT: str    = "%m/%d/%Y"
 # ---------------------------------------------------------------------------
 EA_COLUMN_SYNONYMS: dict[str, list[str]] = {
     'Cost':     ['CostInBillingCurrency', 'CostInPricingCurrency'], # In case user request MCA col names
+    'InvoiceSection': ['InvoiceSectionName'],
+    'Product': ['ProductName'],
     'ResourceGroup': ['ResourceGroupName'], # In case user request MCA col name
-    'BillingCurrency': ['PricingCurrency'], # EA bills in a single currency; treat MCA's PricingCurrency request as equivalent
+    'BillingCurrency': ['PricingCurrency', 'BillingCurrencyCode'], # EA bills in a single currency; treat MCA's PricingCurrency request as equivalent
 }
 # MCA placeholder — TODO: populate once MCA column synonyms are confirmed.
 MCA_COLUMN_SYNONYMS: dict[str, list[str]] = {
@@ -415,8 +419,10 @@ def _compute_cache_key(
 
 # Markers used to disambiguate EA vs MCA usage-detail files from their column
 # headers (see :func:`commons.detect_contract_type`).
-_USAGE_EA_MARKER  = 'Cost'
-_USAGE_MCA_MARKER = 'costInPricingCurrency'
+_USAGE_EA_MARKERS = ('PartNumber', 'OfferId', 'Cost')
+_USAGE_MCA_MARKERS = (
+    'exchangeRatePricingToBilling', 'exchangeRateDate', 'costInPricingCurrency',
+)
 
 
 def get_contract_type(
@@ -439,9 +445,10 @@ def get_contract_type(
     Returns
     -------
     Literal['ea', 'mca', 'unknown']
-        ``'ea'`` if only ``'Cost'`` is present in the headers, ``'mca'`` if only
-        ``'costInPricingCurrency'`` is present, ``'unknown'`` if both or neither
-        are present.
+        Case-insensitive marker matching: EA uses ``PartNumber``, ``OfferId``,
+        or ``Cost``; MCA uses ``exchangeRatePricingToBilling``,
+        ``exchangeRateDate``, or ``costInPricingCurrency``. Returns ``'unknown'``
+        with a diagnostic if both or neither marker family matches.
 
     Raises
     ------
@@ -454,7 +461,7 @@ def get_contract_type(
     """
     source_files, actual_source_format, _ = resolve_source_files(path, source_format)
     return detect_contract_type(
-        source_files, actual_source_format, _USAGE_EA_MARKER, _USAGE_MCA_MARKER,
+        source_files, actual_source_format, _USAGE_EA_MARKERS, _USAGE_MCA_MARKERS,
     )
 
 
@@ -599,28 +606,21 @@ def load_usage_details(path: str, source_format: str = 'auto', contract_type: st
     # ------------------------------------------------------------------
     # contract_type can be 'ea', 'mca', or 'auto'.
     # Detection reads only the column headers of the first file (no full load):
-    #   EA  => 'Cost' column is present
-    #   MCA => 'costInPricingCurrency' column is present
+    # Marker families are matched case-insensitively, without synonyms.
     #
     # • If contract_type is 'auto': set actual_contract_type to the detected type.
-    #     If both or neither column is found, raise ValueError (inconclusive).
+    #     If both or neither family matches, raise ValueError (inconclusive).
     # • If contract_type is 'ea' or 'mca': still run detection, then compare.
     #     If the detected type differs from the requested one, log a warning
     #     and continue with actual_contract_type = contract_type (honour caller intent).
 
-    _EA_MARKER  = _USAGE_EA_MARKER
-    _MCA_MARKER = _USAGE_MCA_MARKER
     first_file = source_files[0]
     detected = detect_contract_type(
-        source_files, actual_source_format, _EA_MARKER, _MCA_MARKER,
+        source_files, actual_source_format, _USAGE_EA_MARKERS, _USAGE_MCA_MARKERS,
+        require_known=contract_type == 'auto',
     )
 
     if contract_type == 'auto':
-        if detected == 'unknown':
-            raise ValueError(
-                f"Could not auto-detect contract type for {first_file!r}. "
-                f"Expected exactly one of {_EA_MARKER!r} (EA) or {_MCA_MARKER!r} (MCA) columns."
-            )
         actual_contract_type = detected
     else:
         if detected != 'unknown' and detected != contract_type:

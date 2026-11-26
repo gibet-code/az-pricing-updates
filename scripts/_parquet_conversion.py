@@ -23,7 +23,7 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 
-from core.commons import resolve_column_name
+from core.commons import detect_contract_type_from_columns, resolve_column_name
 from scripts._staging_cleanup import remove_staging_directory
 
 
@@ -60,7 +60,7 @@ class ConversionResult:
 
 @dataclass(frozen=True)
 class ContractSchema:
-    marker: str
+    marker: str | tuple[str, ...]
     dtypes: Mapping[str, object]
     synonyms: dict[str, list[str]]
     date_formats: tuple[str, ...]
@@ -154,17 +154,12 @@ def _arrow_type(dtype: object) -> pa.DataType:
 def _inspect_source(path: Path, root: Path, schemas: Mapping[ContractType, ContractSchema]) -> _Source:
     relative = path.relative_to(root)
     header = _read_header(path)
-    names = {name.casefold() for name in header}
-    detected = [contract for contract, schema in schemas.items() if schema.marker.casefold() in names]
-    if not detected:
-        detected = [
-            contract for contract, schema in schemas.items()
-            if resolve_column_name(schema.marker, header, schema.synonyms) is not None
-        ]
-    if len(detected) != 1:
-        markers = ", ".join(schema.marker for schema in schemas.values())
-        raise ValueError(f"Cannot determine EA/MCA contract for '{path}'; expected exactly one marker: {markers}")
-    contract = detected[0]
+    contract = detect_contract_type_from_columns(
+        header, schemas["ea"].marker, schemas["mca"].marker,
+        source=str(path), require_known=True,
+    )
+    if contract == "unknown":
+        raise AssertionError("Strict contract detection returned unknown")
     definition = schemas[contract]
     fields: list[pa.Field] = []
     keys: list[str] = []

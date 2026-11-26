@@ -279,8 +279,8 @@ def get_contract_type(
     Returns
     -------
     Literal['ea', 'mca', 'unknown']
-        ``'ea'`` if only ``'EnrollmentNumber'`` is present in the headers,
-        ``'mca'`` if only ``'BillingAccountId'`` is present, ``'unknown'``
+        Case-insensitively matches ``EnrollmentNumber`` for EA and
+        ``BillingAccountId`` for MCA. Returns ``'unknown'`` with a diagnostic
         if both or neither are present.
 
     Raises
@@ -404,7 +404,7 @@ def load_pricesheet(path: str, source_format: str = 'auto', contract_type: str =
     # Step 2 — Detect contract type (EA vs MCA) using column names only
     # ------------------------------------------------------------------
     # contract_type can be 'ea', 'mca', or 'auto'.
-    # Detection reads only the column headers of the first file (no full load):
+    # Detection reads only the first file's headers, case-insensitively:
     #   EA  => 'EnrollmentNumber' column is present
     #   MCA => 'BillingAccountId' column is present
     #
@@ -419,14 +419,10 @@ def load_pricesheet(path: str, source_format: str = 'auto', contract_type: str =
     first_file = source_files[0]
     detected = detect_contract_type(
         source_files, actual_source_format, _EA_MARKER, _MCA_MARKER,
+        require_known=contract_type == 'auto',
     )
 
     if contract_type == 'auto':
-        if detected == 'unknown':
-            raise ValueError(
-                f"Could not auto-detect contract type for {first_file!r}. "
-                f"Expected exactly one of {_EA_MARKER!r} (EA) or {_MCA_MARKER!r} (MCA) columns."
-            )
         actual_contract_type = detected
     else:
         if detected != 'unknown' and detected != contract_type:

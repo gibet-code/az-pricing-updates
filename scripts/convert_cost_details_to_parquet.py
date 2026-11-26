@@ -46,11 +46,11 @@ def convert_cost_details_to_parquet(
     """
     schemas = {
         "ea": ContractSchema(
-            usage_data._USAGE_EA_MARKER, usage_data.EA_COLUMN_DTYPES,
+            usage_data._USAGE_EA_MARKERS, usage_data.EA_COLUMN_DTYPES,
             usage_data.EA_COLUMN_SYNONYMS, (usage_data.EA_DATE_FORMAT,),
         ),
         "mca": ContractSchema(
-            usage_data._USAGE_MCA_MARKER, usage_data.MCA_COLUMN_DTYPES,
+            usage_data._USAGE_MCA_MARKERS, usage_data.MCA_COLUMN_DTYPES,
             usage_data.MCA_COLUMN_SYNONYMS, (usage_data.MCA_DATE_FORMAT,),
         ),
     }

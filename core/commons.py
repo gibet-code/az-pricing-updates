@@ -522,11 +522,44 @@ def resolve_source_files(
     return source_files, actual_source_format, source_type
 
 
+def detect_contract_type_from_columns(
+    columns: list[str],
+    ea_marker: str | tuple[str, ...],
+    mca_marker: str | tuple[str, ...],
+    *,
+    source: str,
+    require_known: bool = False,
+) -> Literal['ea', 'mca', 'unknown']:
+    """Match contract marker families case-insensitively, without synonyms."""
+    ea_markers = (ea_marker,) if isinstance(ea_marker, str) else ea_marker
+    mca_markers = (mca_marker,) if isinstance(mca_marker, str) else mca_marker
+    names = {name.casefold() for name in columns}
+    ea_matches = [marker for marker in ea_markers if marker.casefold() in names]
+    mca_matches = [marker for marker in mca_markers if marker.casefold() in names]
+    if ea_matches and not mca_matches:
+        return 'ea'
+    if mca_matches and not ea_matches:
+        return 'mca'
+    reason = 'both EA and MCA markers matched' if ea_matches else 'no contract markers matched'
+    message = (
+        f"Could not auto-detect contract type for '{source}': {reason}. "
+        f"EA matched: {ea_matches!r}; MCA matched: {mca_matches!r}. "
+        f"Expected markers from exactly one family: "
+        f"EA {list(ea_markers)!r}; MCA {list(mca_markers)!r} (case-insensitive)."
+    )
+    if require_known:
+        raise ValueError(message)
+    logging.warning("%s", message)
+    return 'unknown'
+
+
 def detect_contract_type(
     source_files: list[str],
     actual_source_format: str,
-    ea_marker: str,
-    mca_marker: str,
+    ea_marker: str | tuple[str, ...],
+    mca_marker: str | tuple[str, ...],
+    *,
+    require_known: bool = False,
 ) -> Literal['ea', 'mca', 'unknown']:
     """
     Detect the contract type from the column headers of ``source_files[0]``.
@@ -534,9 +567,9 @@ def detect_contract_type(
     Reads only the headers (no data rows): for CSV via
     ``pd.read_csv(nrows=0)``, for Parquet via ``pq.read_schema``.
 
-    Returns ``'ea'`` if only ``ea_marker`` is present, ``'mca'`` if only
-    ``mca_marker`` is present, ``'unknown'`` if both or neither are present.
-    Never raises on ambiguity — callers decide whether 'unknown' is fatal.
+    Matches marker families case-insensitively, without synonym expansion.
+    Ambiguity logs a diagnostic and returns ``'unknown'``, or raises
+    ``ValueError`` when ``require_known`` is true.
     """
     first_file = source_files[0]
     if actual_source_format == 'csv':
@@ -544,10 +577,7 @@ def detect_contract_type(
     else:
         detected_columns = pq.read_schema(first_file).names
 
-    is_ea = ea_marker in detected_columns
-    is_mca = mca_marker in detected_columns
-    if is_ea and not is_mca:
-        return 'ea'
-    if is_mca and not is_ea:
-        return 'mca'
-    return 'unknown'
+    return detect_contract_type_from_columns(
+        detected_columns, ea_marker, mca_marker,
+        source=first_file, require_known=require_known,
+    )
