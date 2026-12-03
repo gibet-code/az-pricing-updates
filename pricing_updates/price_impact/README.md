@@ -64,7 +64,7 @@ is still possible:
 ## Prerequisites
 
 Follow the [shared installation and input preparation](../../README.md#installation).
-This report reads local exports; Azure CLI is needed only for live business-entity mapping.
+This report reads local exports; an Azure sign-in is needed only for live business-entity mapping.
 
 | Input | Required | Content | Where to find it |
 | --- | --- | --- | --- |
@@ -99,7 +99,7 @@ python -m pricing_updates.impact_report --usage-details ".\inputs\usage.parquet"
 
 ## Parameters
 
-| Parameter | Required | Depends on | `az login` | Effect |
+| Parameter | Required | Depends on | Azure sign-in | Effect |
 | --- | --- | --- | --- | --- |
 | `--usage-details` | Yes | | No | Usage CSV/Parquet file, folder or glob |
 | `--output` | Yes | | No | Path of the Excel workbook to create |
@@ -110,7 +110,13 @@ python -m pricing_updates.impact_report --usage-details ".\inputs\usage.parquet"
 | `--ri-price-evolution-horizon-months` | No (18) | `--ri-price-evolution` | No | Number of forecast months, at least 1 |
 | `--ri-price-evolution-fiscal-year-start-month` | No (1) | `--ri-price-evolution` | No | First month of the forecast fiscal year, 1 to 12 |
 | `--experimental-impact-dashboard` | No | `--ri-price-evolution` | No | Adds the experimental Impact Explorer and its source-data tab; see [Experimental Impact Explorer](#experimental-impact-explorer) |
+| `--resource-impact` | No | | No | Adds the Non-RI Resource Pricing Impact tab |
+| `--resource-impact-coverage-percent` | No (80) | `--resource-impact` | No | Percentage of impact retained individually within each group; greater than 0 and at most 100 |
+| `--resource-impact-absolute-threshold` | No default | `--resource-impact` | No | Also retains resources reaching this amount in the pricing currency for the reference period; 0 disables the safeguard |
+| `--resource-impact-group-by` | No (`subscription`) | `--resource-impact` | Only for business-entity enrichment | Selection and consolidation level: `none`, `business-entity`, `subscription`, or `resource-group` |
 | `--business-entity-method` | No | | **Yes** | Adds `BusinessEntity` from `ea_department_name` or `management_group_hierarchy_level_0` to `_6`; missing values are `Unknown`. The RI Price Evolution dashboard shows its Business entity filter only when this is set |
+| `--credential-source` | No (`azure-cli`) | `--business-entity-method` | Yes | Uses `azure-cli` or `azure-powershell`; no source fallback |
+| `--tenant-id` | No | `--business-entity-method` | Yes | Tenant UUID; otherwise resolves and pins the selected source's current default tenant |
 | `--cache-dir` | No | | No | Reuses parsed inputs between runs (see [Azure login and caching](#azure-login-and-caching)) |
 | `--keep-no-impact-details` | No | | No | Keeps non-impacting rows in the Storage and Virtual Machines tabs; by default only impacted rows are exported |
 
@@ -129,6 +135,7 @@ them alone is rejected rather than silently ignored.
 | + `--reservation-inventory` | Adds the `Reservations` tab and reservation purchase/expiration dates on reservation rows |
 | + `--ri-price-evolution` | Adds the `RI Price Evolution` dashboard, `RI Projection Details` and `RI Evolution Assumptions` tabs. The Non-RI tab note then points to the dashboard |
 | + `--experimental-impact-dashboard` | Adds the experimental Impact Explorer and Impact Explorer Data tabs |
+| + `--resource-impact` | Adds Non-RI Resource Pricing Impact without changing existing detail-sheet granularity |
 | + `--business-entity-method` | Adds a `BusinessEntity` column and an Impact by Business Entity section |
 
 For current OnDemand usage, missing matching `BasePrice` values or unsupported
@@ -262,9 +269,19 @@ regional and v1-v2 price updates.
 on your machine and nothing is uploaded. Azure is contacted only by
 `--business-entity-method`.
 
-**Azure login.** Run `az login` only for `--business-entity-method`, which reads
-management groups or the EA department live. Everything else, including the RI
-forecast, works offline on your files.
+**Azure login.** Only `--business-entity-method` needs a sign-in to read management
+groups or the EA department live. Use `az login` with `--credential-source azure-cli`
+(default), or `Connect-AzAccount` with `--credential-source azure-powershell`.
+PowerShell must have a saved Az context available to a new process; an in-memory
+context in another shell is not sufficient.
+
+Use `--tenant-id "<tenant-uuid>"` to select a tenant. If omitted, the selected
+source's current default tenant is resolved once, logged and pinned for the run.
+An unavailable default or sign-in fails explicitly; the tool never signs in,
+changes contexts, selects another tenant or falls back to the other source.
+These options select a source and tenant, not a particular account within a tenant.
+Everything else, including the RI forecast, works offline without resolving a
+tenant or acquiring credentials, even when authentication options are supplied.
 
 **Caching.** Off by default. `--cache-dir` stores the parsed usage and the
 parsed pricesheet. It is useful when you run the script several times on the

@@ -22,7 +22,7 @@ or purchase reservations.
 
 | Tool | Entry point (`python -m ...`) | Purpose | Azure access |
 | --- | --- | --- | --- |
-| [Pricing Impact Report](pricing_updates/price_impact/README.md) | `pricing_updates.impact_report` | Regional/legacy VM increases, optional price protection and existing VM RI forecasting | Only for optional business-entity mapping |
+| [Pricing Impact Report](pricing_updates/price_impact/README.md) | `pricing_updates.impact_report` | Regional/legacy VM increases, optional resource impact view, price protection and existing VM RI forecasting | Only for optional business-entity mapping |
 | [Standard SSD Transaction Cap Impact](pricing_updates/ssd_cap_change/README.md) | `pricing_updates.standard_ssd_transaction_impact` | Changed transaction caps and optional Premium SSD/v2 financial candidates | Inventory, metrics and current pricing |
 | [Storage Reservation Recommendations](pricing_updates/storage_reservations/README.md) | `pricing_updates.storage_reservation_recommendations` | Identify Storage/ANF reservation opportunities to mitigate the regional price increase | Only for optional business-entity mapping |
 

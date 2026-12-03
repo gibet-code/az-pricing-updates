@@ -40,6 +40,21 @@ REPORT_DIMENSIONS = [
 ]
 
 VM_REPORT_DIMENSIONS = [*REPORT_DIMENSIONS, "Product"]
+RESOURCE_DIMENSIONS = ["ResourceId", "ResourceGroupName"]
+
+
+def without_resource_dimensions(usage: pd.DataFrame) -> pd.DataFrame:
+    measures = [
+        column for column in ("CostInPricingCurrency", "Quantity")
+        if column in usage.columns
+    ]
+    dimensions = [
+        column for column in usage.columns
+        if column not in [*RESOURCE_DIMENSIONS, *measures]
+    ]
+    return usage.groupby(
+        dimensions, dropna=False, observed=True, as_index=False,
+    )[measures].sum()
 
 
 def load_reservation_inventory(path: Path) -> pd.DataFrame:
@@ -79,6 +94,7 @@ def load_storage_usage(
     *,
     price_protection_contract_type: Literal["ea", "mca"] | None = None,
     cache_dir: Path | None = None,
+    include_resources: bool = False,
 ) -> tuple[pd.DataFrame, UsageMetadata]:
     """Collect aggregated Storage usage and metadata without pricing enrichment."""
     protection_dimensions = {
@@ -89,6 +105,7 @@ def load_storage_usage(
     report_dimensions = [
         *REPORT_DIMENSIONS,
         *protection_dimensions[price_protection_contract_type],
+        *(RESOURCE_DIMENSIONS if include_resources else []),
     ]
     aggregate_columns = [
         "CostInPricingCurrency",
@@ -113,12 +130,14 @@ def load_vm_usage(
     include_offer_id: bool = False,
     include_product_order_name: bool = False,
     cache_dir: Path | None = None,
+    include_resources: bool = False,
 ) -> pd.DataFrame:
     """Collect VM usage, derive VMSize and aggregate without AdditionalInfo."""
     report_dimensions = [
         *VM_REPORT_DIMENSIONS,
         *(["OfferId"] if include_offer_id else []),
         *(["ProductOrderName"] if include_product_order_name else []),
+        *(RESOURCE_DIMENSIONS if include_resources else []),
     ]
     report = load_usage_details(
         path=str(usage_path),

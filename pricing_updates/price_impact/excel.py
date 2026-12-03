@@ -26,8 +26,12 @@ from pricing_updates.price_impact.ri_evolution import (
     PRICE_EVOLUTION_FALLBACKS,
     PriceEvolutionResult,
 )
+from pricing_updates.price_impact.resources import ResourceImpactResult, VALUE_COLUMNS
 
 SUMMARY_SHEET_NAME = "Non-RI Pricing Impact"
+RESOURCE_SHEET_NAME = "Non-RI Resource Pricing Impact"
+RESOURCE_HEADER_ROW = 4
+EXCEL_MAX_ROWS = 1_048_576
 RI_PRICE_EVOLUTION_SHEET_NAME = "RI Price Evolution"
 STORAGE_TABLE_NAME = "StorageData"
 VM_TABLE_NAME = "VirtualMachinesData"
@@ -278,15 +282,16 @@ def _add_data_table(
     worksheet: Any,
     table_name: str,
     dataframe: pd.DataFrame,
+    header_row: int = 1,
 ) -> None:
     """Expose a written dataframe sheet as an Excel Table."""
     if len(dataframe.columns) == 0:
         return
     # Excel tables need at least one data row; empty frames get a blank one.
-    last_row = max(2, len(dataframe) + 1)
+    last_row = header_row + max(1, len(dataframe))
     table = Table(
         displayName=table_name,
-        ref=f"A1:{get_column_letter(len(dataframe.columns))}{last_row}",
+        ref=f"A{header_row}:{get_column_letter(len(dataframe.columns))}{last_row}",
     )
     table.tableStyleInfo = TableStyleInfo(
         name="TableStyleMedium2",
@@ -296,7 +301,73 @@ def _add_data_table(
         showColumnStripes=False,
     )
     worksheet.add_table(table)
-    worksheet.freeze_panes = "A2"
+    worksheet.freeze_panes = f"A{header_row + 1}"
+
+
+def _validate_resource_row_count(row_count: int) -> None:
+    if RESOURCE_HEADER_ROW + max(1, row_count) + 1 > EXCEL_MAX_ROWS:
+        raise ValueError(
+            f"{RESOURCE_SHEET_NAME} exceeds Excel's row limit, including its "
+            "header and total. Enable grouping or reduce resource impact coverage."
+        )
+
+
+def _write_resource_sheet(
+    writer: pd.ExcelWriter,
+    result: ResourceImpactResult,
+    currency: str,
+) -> None:
+    frame = result.rows
+    options = result.options
+    threshold = options.absolute_threshold
+    safeguard = (
+        "Not set" if threshold is None else
+        "Disabled (0)" if threshold == 0 else
+        f"{threshold:g} {currency}"
+    )
+    settings = (
+        "Grouping: none (all impacted resources)"
+        if options.group_by == "none" else
+        f"Grouping: {options.group_by} | Coverage target: {options.coverage_percent:g}%"
+        f" | Absolute safeguard: {safeguard}"
+    )
+    if frame.empty:
+        settings += " | No impacted resources."
+    frame.to_excel(
+        writer, sheet_name=RESOURCE_SHEET_NAME,
+        startrow=RESOURCE_HEADER_ROW - 1, index=False,
+    )
+    worksheet = writer.sheets[RESOURCE_SHEET_NAME]
+    worksheet.cell(1, 1, RESOURCE_SHEET_NAME).font = Font(bold=True, size=14)
+    worksheet.cell(2, 1, settings)
+    for row_number in (1, 2):
+        worksheet.merge_cells(
+            start_row=row_number, start_column=1,
+            end_row=row_number, end_column=len(frame.columns),
+        )
+    worksheet.row_dimensions[1].height = 20
+    worksheet.row_dimensions[3].height = 6
+    _add_data_table(worksheet, "ResourceImpactData", frame, RESOURCE_HEADER_ROW)
+    number_format = f'#,##0.00 "{currency}"'
+    total_row = RESOURCE_HEADER_ROW + max(1, len(frame)) + 1
+    for index, column in enumerate(frame.columns, start=1):
+        worksheet.column_dimensions[get_column_letter(index)].width = (
+            20 if column in VALUE_COLUMNS else 36
+        )
+        if column in VALUE_COLUMNS:
+            for row in worksheet.iter_rows(
+                min_row=RESOURCE_HEADER_ROW + 1, max_row=total_row,
+                min_col=index, max_col=index,
+            ):
+                row[0].number_format = number_format
+            worksheet.cell(total_row, index, result.totals[column])
+        elif column == "ResourceName":
+            worksheet.cell(total_row, index, "Total including Other resources")
+        elif column == "ResourceCount":
+            worksheet.cell(total_row, index, int(frame["ResourceCount"].sum()))
+        elif column == "ResourceId":
+            worksheet.column_dimensions[get_column_letter(index)].hidden = True
+        worksheet.cell(total_row, index).font = Font(bold=True)
 
 
 def _write_summary_sheet(
@@ -1048,6 +1119,8 @@ def write_report(
     price_evolution: PriceEvolutionResult | None = None,
     reservation_inventory: pd.DataFrame | None = None,
     pricesheet_metadata: PricesheetMetadata | None = None,
+    *,
+    resource_impact: ResourceImpactResult | None = None,
 ) -> None:
     """Write category reports and optional inventory and pricing worksheets."""
     if usage_metadata is None:
@@ -1057,6 +1130,8 @@ def write_report(
             storage_report,
             vm_report,
         )
+    if resource_impact is not None:
+        _validate_resource_row_count(len(resource_impact.rows))
     storage_output = storage_report.drop(
         columns="PricingCurrency",
         errors="ignore",
@@ -1087,6 +1162,10 @@ def write_report(
             pricesheet_metadata=pricesheet_metadata,
             ri_price_evolution_enabled=price_evolution is not None,
         )
+        if resource_impact is not None:
+            _write_resource_sheet(
+                writer, resource_impact, pricing_currency,
+            )
         storage_output.to_excel(writer, sheet_name="Storage", index=False)
         _add_data_table(
             writer.sheets["Storage"],

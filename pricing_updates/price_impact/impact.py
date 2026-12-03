@@ -42,6 +42,8 @@ RESERVATION_INVENTORY_COLUMNS = {
 def _impact_summary_input(
     storage_report: pd.DataFrame,
     vm_report: pd.DataFrame,
+    *,
+    extra_identity_columns: tuple[str, ...] = (),
 ) -> pd.DataFrame:
     identity_columns = [
         column
@@ -50,6 +52,7 @@ def _impact_summary_input(
             "SubscriptionId",
             "SubscriptionName",
             "PricingModel",
+            *extra_identity_columns,
         )
         if column in storage_report.columns or column in vm_report.columns
     ]

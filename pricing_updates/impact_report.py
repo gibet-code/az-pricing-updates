@@ -8,6 +8,7 @@ Usage:
         [--price-protection] \
         [--ri-price-evolution] \
         [--experimental-impact-dashboard] \
+        [--resource-impact] \
         [--ri-price-evolution-horizon-months <months>] \
         [--ri-price-evolution-fiscal-year-start-month <month>] \
         [--cache-dir <directory>] \
@@ -28,14 +29,16 @@ from pathlib import Path
 from time import perf_counter
 from typing import Literal
 
-from azure.identity import AzureCliCredential
+from azure.core.credentials import TokenCredential
+
+from core.azure_auth import CREDENTIAL_SOURCES, create_auth_context, validate_tenant_id
 
 from pricing_updates.shared import pricing_rules
 from pricing_updates.shared.cli import (
     BUSINESS_ENTITY_HELP, BUSINESS_ENTITY_METHODS, cache_directory,
     path_argument, xlsx_output,
 )
-from pricing_updates.price_impact import data, excel, impact, ri_evolution
+from pricing_updates.price_impact import data, excel, impact, resources, ri_evolution
 
 
 logger = logging.getLogger(__name__)
@@ -143,11 +146,42 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     reporting.add_argument(
+        "--credential-source", choices=CREDENTIAL_SOURCES, default="azure-cli",
+        help="Azure authentication source for business-entity enrichment (default: azure-cli).",
+    )
+    reporting.add_argument(
+        "--tenant-id", type=validate_tenant_id, metavar="TENANT",
+        help="Tenant UUID for Azure access; otherwise pin the selected source's current default tenant.",
+    )
+    reporting.add_argument(
         "--business-entity-method",
         choices=tuple(BUSINESS_ENTITY_METHODS), metavar="METHOD",
         help=(
-            "Add current Azure business-entity enrichment. Requires az login and "
+            "Add current Azure business-entity enrichment. Requires an existing Azure sign-in and "
             "hierarchy access. Unmapped subscriptions remain Unknown; disabled by default."
+        ),
+    )
+    reporting.add_argument(
+        "--resource-impact", action="store_true",
+        help="Add an optional Non-RI Resource Pricing Impact worksheet.",
+    )
+    reporting.add_argument(
+        "--resource-impact-coverage-percent", type=float, default=None, metavar="PERCENT",
+        help="Individual impact coverage within each selected grouping level (default: 80). Requires --resource-impact.",
+    )
+    reporting.add_argument(
+        "--resource-impact-absolute-threshold", type=float, default=None, metavar="AMOUNT",
+        help=(
+            "Also retain resources reaching this impact in the pricing currency "
+            "for the usage period. No default; 0 disables the safeguard. Requires --resource-impact."
+        ),
+    )
+    reporting.add_argument(
+        "--resource-impact-group-by", choices=tuple(resources.GROUPING_COLUMNS),
+        default=None, metavar="LEVEL",
+        help=(
+            "Resource selection and consolidation level: none, business-entity, "
+            "subscription (default), or resource-group. Requires --resource-impact."
         ),
     )
     reporting.add_argument(
@@ -160,6 +194,33 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     args = parser.parse_args(argv)
+    resource_tuning = (
+        args.resource_impact_coverage_percent is not None
+        or args.resource_impact_absolute_threshold is not None
+    )
+    if not args.resource_impact and (
+        resource_tuning or args.resource_impact_group_by is not None
+    ):
+        parser.error("Resource impact options require --resource-impact.")
+    if args.resource_impact_group_by == "none" and resource_tuning:
+        parser.error("Resource grouping 'none' cannot be combined with coverage or threshold options.")
+    if (
+        args.resource_impact_group_by == "business-entity"
+        and args.business_entity_method is None
+    ):
+        parser.error("Business-entity resource grouping requires --business-entity-method.")
+    if args.resource_impact_coverage_percent is None:
+        args.resource_impact_coverage_percent = 80
+    if args.resource_impact_group_by is None:
+        args.resource_impact_group_by = "subscription"
+    try:
+        resources.ResourceImpactOptions(
+            group_by=args.resource_impact_group_by,
+            coverage_percent=args.resource_impact_coverage_percent,
+            absolute_threshold=args.resource_impact_absolute_threshold,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     if not args.price_evolution and (
         args.price_evolution_horizon_months is not None
         or args.fiscal_year_start_month is not None
@@ -268,6 +329,7 @@ def main(argv: list[str] | None = None) -> int:
                     ("price protection", args.price_protection),
                     ("RI forecast", price_evolution_enabled),
                     ("experimental dashboard", experimental_dashboard),
+                    ("resource impact", args.resource_impact),
                     ("business entities", args.business_entity_method is not None),
                 )
             ),
@@ -285,15 +347,25 @@ def main(argv: list[str] | None = None) -> int:
                 "[validate] Loaded %d reservation inventory rows",
                 len(reservation_inventory),
             )
-    credential: AzureCliCredential | None = None
+    credential: TokenCredential | None = None
 
-    def get_credential() -> AzureCliCredential:
+    def get_credential() -> TokenCredential:
         nonlocal credential
         if credential is None:
-            credential = AzureCliCredential()
+            auth = create_auth_context(
+                source=args.credential_source, tenant_id=args.tenant_id,
+            )
+            logger.info(
+                "[usage] Authentication source: %s; tenant: %s (%s)",
+                auth.source, auth.tenant_id,
+                "explicit" if args.tenant_id is not None else "current default",
+            )
+            credential = auth.credential
         return credential
 
     price_protection_contract_type: Literal["ea", "mca"] | None = None
+    resource_storage = None
+    resource_vm = None
     pricing_contract_type: Literal["ea", "mca"] | None = None
     if args.price_protection or price_evolution_enabled:
         with _log_phase("validate", "Detecting the usage contract"):
@@ -315,8 +387,14 @@ def main(argv: list[str] | None = None) -> int:
             args.usage_details,
             price_protection_contract_type=price_protection_contract_type,
             cache_dir=usage_cache_dir,
+            **({"include_resources": True} if args.resource_impact else {}),
         )
         logger.info("[usage] Loaded %d aggregated Storage rows", len(storage_usage))
+        if args.resource_impact:
+            resource_storage_usage = storage_usage
+            storage_usage = data.without_resource_dimensions(storage_usage)
+            resource_storage = impact.prepare_storage_report(resource_storage_usage)
+            del resource_storage_usage
     with _log_phase("impact", "Preparing Storage impacts"):
         storage_report = impact.prepare_storage_report(
             storage_usage,
@@ -342,8 +420,14 @@ def main(argv: list[str] | None = None) -> int:
                 pricing_contract_type == "mca"
             ),
             cache_dir=usage_cache_dir,
+            **({"include_resources": True} if args.resource_impact else {}),
         )
         logger.info("[usage] Loaded %d aggregated VM rows", len(vm_usage))
+        if args.resource_impact:
+            resource_vm_usage = vm_usage
+            vm_usage = data.without_resource_dimensions(vm_usage)
+            resource_vm = impact.prepare_vm_report(resource_vm_usage)
+            del resource_vm_usage
     with _log_phase("impact", "Preparing VM impacts"):
         vm_report = impact.prepare_vm_report(
             vm_usage,
@@ -439,6 +523,15 @@ def main(argv: list[str] | None = None) -> int:
                 vm_pricesheet_report,
                 price_protection_contract_type,
             )
+            if resource_storage is not None and resource_vm is not None:
+                resource_storage = impact.add_storage_base_prices(
+                    resource_storage, storage_pricesheet_report,
+                    price_protection_contract_type,
+                )
+                resource_vm = impact.add_vm_base_prices(
+                    resource_vm, vm_pricesheet_report,
+                    price_protection_contract_type,
+                )
     if ri_report is not None:
         with _log_phase("validate", "Validating RI forecast pricing inputs"):
             if vm_pricesheet_report is None or pricing_contract_type is None:
@@ -466,7 +559,9 @@ def main(argv: list[str] | None = None) -> int:
                 BUSINESS_ENTITY_METHODS[args.business_entity_method],
                 credential=get_credential(),
             )
-            for prepared_report in (storage_report, vm_report, ri_report):
+            for prepared_report in (
+                storage_report, vm_report, ri_report, resource_storage, resource_vm,
+            ):
                 if prepared_report is not None:
                     impact.add_business_entity_column(
                         prepared_report, business_entity_mapping,
@@ -475,6 +570,25 @@ def main(argv: list[str] | None = None) -> int:
                 "[usage] Received %d subscription business-entity mappings",
                 len(business_entity_mapping),
             )
+    resource_result = None
+    if resource_storage is not None and resource_vm is not None:
+        with _log_phase("resources", "Calculating resource impact"):
+            resource_result = resources.build_resource_impact(
+                resource_storage, resource_vm,
+                options=resources.ResourceImpactOptions(
+                    group_by=args.resource_impact_group_by,
+                    coverage_percent=args.resource_impact_coverage_percent,
+                    absolute_threshold=args.resource_impact_absolute_threshold,
+                ),
+                reference_storage=storage_report, reference_vm=vm_report,
+            )
+            logger.info(
+                "[resources] Prepared %d rows: %d individual resources, "
+                "%d consolidated resources, %d unattributed buckets",
+                len(resource_result.rows), resource_result.individual_resources,
+                resource_result.consolidated_resources, resource_result.unattributed_buckets,
+            )
+        resource_storage = resource_vm = None
     price_evolution_result = None
     if ri_report is not None:
         with _log_phase("forecast", "Calculating RI price evolution"):
@@ -520,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
             price_evolution=price_evolution_result,
             reservation_inventory=reservation_inventory,
             pricesheet_metadata=pricesheet_metadata,
+            **({"resource_impact": resource_result} if resource_result is not None else {}),
         )
         logger.info(
             "[workbook] Wrote %d Storage rows, %d Virtual Machines rows, %d Storage "
