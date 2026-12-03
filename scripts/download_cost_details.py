@@ -18,9 +18,10 @@ billing discovery, ARM authentication, retry and safe streaming helpers are
 reused. Discovery and generation have no overall timeout; use Ctrl+C to stop
 waiting. Individual HTTP requests and credential subprocesses retain their
 timeouts.
-Authentication tries Azure CLI (az login), then Azure PowerShell
-(Connect-AzAccount) if CLI is unavailable or not signed in. No login prompt is
-opened; CLI takes precedence when both tools are signed in. Azure SDK logs are
+Authentication uses the selected Azure CLI (az login) or PowerShell
+(Connect-AzAccount) sign-in without source fallback. No login prompt is
+opened. CLI is the default source; --tenant-id selects a tenant, otherwise the
+selected source's default tenant is pinned. Azure SDK logs are
 limited to warnings and errors; downloader progress remains visible.
 
 Poll Location, honoring Retry-After with a fixed 10-second minimum wait, then
@@ -69,6 +70,11 @@ from urllib.parse import quote, unquote, urlsplit
 import requests
 from azure.core.credentials import TokenCredential
 from azure.core.exceptions import AzureError
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from core.azure_auth import add_auth_arguments
 
 from scripts import download_pricesheet as billing
 
@@ -127,6 +133,7 @@ def _metric(value: str) -> str:
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_auth_arguments(parser.add_argument_group("Authentication"))
     accounts = parser.add_mutually_exclusive_group()
     accounts.add_argument("--ea-billing-account-id", "--ea_billing_account_id", type=billing._identifier)
     accounts.add_argument("--mca-billing-account-id", "--mca_billing_account_id", type=billing._identifier)
@@ -280,7 +287,9 @@ def main(argv: list[str] | None = None) -> int:
         _check_output(args.output)
         if not args.csv:
             billing._parquet_converter(pricesheet=False)
-        with billing._credential() as credential, requests.Session() as session:
+        with billing._credential(
+            source=args.credential_source, tenant_id=args.tenant_id,
+        ) as credential, requests.Session() as session:
             if interactive:
                 target = billing._choose_target(billing._list_targets(
                     session, credential, billing._POLL_INTERVAL,

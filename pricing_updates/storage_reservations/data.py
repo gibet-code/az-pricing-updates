@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from core import business_entity, pricesheet, usage_data
+from core.azure_auth import CredentialSource, create_auth_context
 from core._sources_common import ColumnFilter
 from pricing_updates.shared.cli import BUSINESS_ENTITY_METHODS
 from pricing_updates.shared.pricing_rules import (
@@ -85,15 +86,19 @@ def validate_month(start: object, end: object, observed: pd.Series) -> date:
     return first.date()
 
 
-def entity_mapping(method: str | None) -> dict[str, str] | None:
+def entity_mapping(
+    method: str | None, *, source: CredentialSource = "azure-cli",
+    tenant_id: str | None = None,
+) -> dict[str, str] | None:
     if method is None:
         return None
     if method not in BUSINESS_ENTITY_METHODS:
         raise ValueError(f"Unsupported business entity method {method!r}; choose from {', '.join(BUSINESS_ENTITY_METHODS)}.")
-    from azure.identity import DefaultAzureCredential
-
-    with DefaultAzureCredential() as credential:
-        return business_entity.get_business_entity_mapping(BUSINESS_ENTITY_METHODS[method], credential=credential)
+    with create_auth_context(source=source, tenant_id=tenant_id) as auth:
+        logging.info("Authentication %s", auth.description)
+        return business_entity.get_business_entity_mapping(
+            BUSINESS_ENTITY_METHODS[method], credential=auth.credential,
+        )
 
 
 def _latest(frame: pd.DataFrame, keys: list[str], purchase_date: date) -> pd.DataFrame:

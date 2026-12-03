@@ -64,6 +64,8 @@ python -m pricing_updates.storage_reservation_recommendations `
 | `--subscriptions` | No | Comma-separated subscription GUIDs to include; requires `--scope subscriptions`. By default all subscriptions in the export participate |
 | `--output` | Yes | Excel workbook (`.xlsx`) to create |
 | `--business-entity-method` | For entity scope only | `ea_department_name` or `management_group_hierarchy_level_0` through `_6`; queries the current Azure hierarchy. Rejected with other scopes |
+| `--credential-source` | No (`azure-cli`) | Existing `azure-cli` or `azure-powershell` sign-in for business-entity pooling |
+| `--tenant-id` | No | Tenant UUID for business-entity pooling; otherwise pins the selected source's default tenant |
 | `--initial-horizon` | No (`3y`) | `1y` or `3y`; sets the initial workbook horizon. Both 12- and 36-month comparisons remain available |
 | `--purchase-date` | No (UTC run date) | Assumed purchase date; must be before 1 February 2027. Set explicitly for historical analyses |
 | `--price-protection` | No | Caps increased PAYG prices using matching consumption `BasePrice` rows; missing required prices exclude the affected comparison |
@@ -166,8 +168,13 @@ the portal, and assess your expected future utilization before committing.
 ## Azure login and caching
 
 Without `--business-entity-method`, the report works offline on local files.
-Entity mapping queries Azure using available credentials, including an Azure CLI
-session (`az login`), and requires access to the selected hierarchy.
+Entity mapping requires access to the selected hierarchy. Use `az login` with
+`--credential-source azure-cli` (default), or `Connect-AzAccount` with
+`--credential-source azure-powershell`. PowerShell needs a saved Az context
+visible to a new process. Supply `--tenant-id "<tenant-uuid>"` to select a tenant;
+otherwise the selected source's default tenant is resolved once, logged and
+pinned. No automatic login, context switching or credential-source fallback
+occurs. Other scopes stay offline even when authentication options are supplied.
 
 `--cache-dir` enables usage/pricesheet loader caches. Business-entity mapping remains live.
 

@@ -36,7 +36,8 @@ increase for covered capacity.
 
 - Python 3.10 or newer; Git, or download the repository as a ZIP.
 - Azure CLI ([installation guide](https://learn.microsoft.com/cli/azure/install-azure-cli))
-  for live Azure operations. Offline file-based analysis does not require login.
+  or Azure PowerShell with Az.Accounts for live Azure operations.
+  Offline file-based analysis does not require login.
 - Your own EA/MCA exports where required. See each tool's prerequisites for
   contract, currency, date-window, role and completeness requirements.
 
@@ -57,6 +58,14 @@ python -m pricing_updates.storage_reservation_recommendations --help
 ```
 
 ## Preparing inputs
+
+Live operations accept `--credential-source azure-cli|azure-powershell`
+(default: `azure-cli`) and optional `--tenant-id "<tenant-uuid>"`.
+Sign in beforehand with `az login` or `Connect-AzAccount`; PowerShell requires
+a saved context visible to a new process. Without a tenant argument, the
+selected source's default tenant is resolved once, logged and pinned.
+Tools do not sign in, change contexts or fall back between sources.
+Offline report paths do not acquire credentials or resolve tenants.
 
 All three tools require `--output`. Usage exports are supplied with
 `--usage-details` (required for Price Impact and Storage Reservations, optional

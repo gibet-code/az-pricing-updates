@@ -13,9 +13,10 @@ accounts and MCA/MPA billing profiles are listed (Microsoft.Billing
 2024-04-01 billingProfiles list when the expansion is empty) and one is selected
 by number.
 
-Authentication tries Azure CLI (az login), then Azure PowerShell
-(Connect-AzAccount) if CLI is unavailable or not signed in. No login prompt is
-opened. If both tools are signed in, CLI takes precedence. Azure SDK logs are
+Authentication uses the selected existing Azure CLI (az login) or PowerShell
+(Connect-AzAccount) sign-in, defaulting to CLI, without source fallback.
+Use --tenant-id to select a tenant; otherwise the current default is pinned.
+No login prompt is opened and no default context is changed. Azure SDK logs are
 limited to warnings and errors; downloader progress remains visible.
 
 --month accepts YYYY-MM or YYYYMM; arbitrary start/end dates are not supported.
@@ -75,7 +76,7 @@ import stat
 import sys
 import zipfile
 import zlib
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -89,11 +90,11 @@ from uuid import uuid4
 import requests
 from azure.core.credentials import TokenCredential
 from azure.core.exceptions import AzureError
-from azure.identity import AzureCliCredential, AzurePowerShellCredential, ChainedTokenCredential
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from core.azure_auth import CredentialSource, add_auth_arguments, create_auth_context
 from scripts._staging_cleanup import remove_staging_directory
 
 if TYPE_CHECKING:
@@ -118,11 +119,15 @@ def _configure_logging() -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
-def _credential() -> ChainedTokenCredential:
-    return ChainedTokenCredential(
-        AzureCliCredential(process_timeout=60),
-        AzurePowerShellCredential(process_timeout=60),
-    )
+@contextmanager
+def _credential(
+    *, source: CredentialSource = "azure-cli", tenant_id: str | None = None,
+) -> Iterator[TokenCredential]:
+    with create_auth_context(
+        source=source, tenant_id=tenant_id, process_timeout=60,
+    ) as auth:
+        logging.info("Authentication %s", auth.description)
+        yield auth.credential
 
 
 def _arm_url(url: str) -> str:
@@ -667,6 +672,7 @@ def _month(value: str) -> tuple[date, date]:
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_auth_arguments(parser.add_argument_group("Authentication"))
     accounts = parser.add_mutually_exclusive_group()
     accounts.add_argument("--ea-billing-account-id", "--ea_billing_account_id", type=_identifier)
     accounts.add_argument("--mca-billing-account-id", "--mca_billing_account_id", type=_identifier)
@@ -700,7 +706,9 @@ def main(argv: list[str] | None = None) -> int:
         _check_output_directory(args.output)
         if not args.csv:
             _parquet_converter(pricesheet=True)
-        with _credential() as credential, requests.Session() as session:
+        with _credential(
+            source=args.credential_source, tenant_id=args.tenant_id,
+        ) as credential, requests.Session() as session:
             if interactive:
                 target = _choose_target(_list_targets(
                     session, credential, _POLL_INTERVAL,

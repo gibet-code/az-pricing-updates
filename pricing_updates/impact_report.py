@@ -31,7 +31,7 @@ from typing import Literal
 
 from azure.core.credentials import TokenCredential
 
-from core.azure_auth import CREDENTIAL_SOURCES, create_auth_context, validate_tenant_id
+from core.azure_auth import add_auth_arguments, create_auth_context
 
 from pricing_updates.shared import pricing_rules
 from pricing_updates.shared.cli import (
@@ -145,14 +145,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "is disabled by default."
         ),
     )
-    reporting.add_argument(
-        "--credential-source", choices=CREDENTIAL_SOURCES, default="azure-cli",
-        help="Azure authentication source for business-entity enrichment (default: azure-cli).",
-    )
-    reporting.add_argument(
-        "--tenant-id", type=validate_tenant_id, metavar="TENANT",
-        help="Tenant UUID for Azure access; otherwise pin the selected source's current default tenant.",
-    )
+    add_auth_arguments(parser.add_argument_group("Authentication (business-entity enrichment only)"))
     reporting.add_argument(
         "--business-entity-method",
         choices=tuple(BUSINESS_ENTITY_METHODS), metavar="METHOD",

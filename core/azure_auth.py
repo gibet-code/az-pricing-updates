@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import argparse
+import math
 import os
 import shutil
 import subprocess
@@ -12,7 +14,9 @@ from time import time
 from typing import Any, Literal
 from uuid import UUID
 
-from azure.core.credentials import AccessToken, TokenCredential
+from azure.core.credentials import (
+    AccessToken, AccessTokenInfo, SupportsTokenInfo, TokenCredential, TokenRequestOptions,
+)
 from azure.identity import AzureCliCredential, AzurePowerShellCredential, CredentialUnavailableError
 
 CredentialSource = Literal["azure-cli", "azure-powershell"]
@@ -37,7 +41,20 @@ def validate_tenant_id(value: str) -> str:
         raise ValueError("Tenant ID must be a UUID.") from exc
 
 
-def _default_tenant(source: CredentialSource) -> str:
+def add_auth_arguments(
+    parser: argparse.ArgumentParser | argparse._ArgumentGroup,
+) -> None:
+    parser.add_argument(
+        "--credential-source", choices=CREDENTIAL_SOURCES, default="azure-cli",
+        help="Existing Azure sign-in to use (default: azure-cli); no source fallback.",
+    )
+    parser.add_argument(
+        "--tenant-id", type=validate_tenant_id, metavar="TENANT",
+        help="Tenant UUID; otherwise resolve and pin the selected source's current default tenant.",
+    )
+
+
+def _default_tenant(source: CredentialSource, process_timeout: int = PROCESS_TIMEOUT) -> str:
     if source == "azure-cli":
         executable = shutil.which("az")
         if executable is None:
@@ -66,7 +83,7 @@ def _default_tenant(source: CredentialSource) -> str:
         completed = subprocess.run(
             command, check=True, capture_output=True, text=True,
             encoding="utf-8-sig", errors="replace",
-            stdin=subprocess.DEVNULL, timeout=PROCESS_TIMEOUT,
+            stdin=subprocess.DEVNULL, timeout=process_timeout,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise CredentialUnavailableError(
@@ -84,27 +101,75 @@ def _default_tenant(source: CredentialSource) -> str:
 
 
 class CachedCredential:
-    """Cache scope/tenant token requests; forward other request options uncached."""
+    """Share tokens across SDK clients, isolating all supported request options."""
 
     def __init__(self, credential: TokenCredential) -> None:
         self._credential = credential
-        self._tokens: dict[tuple[tuple[str, ...], str | None], AccessToken] = {}
+        self._tokens: dict[
+            tuple[tuple[str, ...], str | None, str | None, bool], AccessTokenInfo
+        ] = {}
         self._lock = Lock()
 
-    def get_token(self, *scopes: str, **kwargs: Any) -> AccessToken:
-        if (
-            set(kwargs).difference({"tenant_id", "claims", "enable_cae"})
-            or kwargs.get("claims") is not None
-            or kwargs.get("enable_cae", False) is not False
-        ):
-            return self._credential.get_token(*scopes, **kwargs)
-        key = (scopes, kwargs.get("tenant_id"))
+    def _acquire(self, scopes: tuple[str, ...], options: TokenRequestOptions) -> AccessTokenInfo:
+        if isinstance(self._credential, SupportsTokenInfo):
+            return self._credential.get_token_info(*scopes, options=options)
+        token = self._credential.get_token(*scopes, **options)
+        return AccessTokenInfo(token.token, token.expires_on)
+
+    def get_token_info(
+        self, *scopes: str, options: TokenRequestOptions | None = None,
+    ) -> AccessTokenInfo:
+        options = options.copy() if options is not None else {}
+        key = (
+            scopes, options.get("tenant_id"), options.get("claims"),
+            options.get("enable_cae", False),
+        )
         with self._lock:
+            if set(options).difference({"tenant_id", "claims", "enable_cae"}):
+                return self._acquire(scopes, options)
             token = self._tokens.get(key)
-            if token is None or token.expires_on <= time() + 300:
-                token = self._credential.get_token(*scopes, **kwargs)
-                self._tokens[key] = token
+            now = time()
+            if (
+                token is not None and token.expires_on > now + 300
+                and (token.refresh_on is None or token.refresh_on > now)
+            ):
+                return token
+            token = self._acquire(scopes, options)
+            self._tokens[key] = token
             return token
+
+    def get_token(
+        self, *scopes: str, claims: str | None = None,
+        tenant_id: str | None = None, enable_cae: bool = False, **kwargs: Any,
+    ) -> AccessToken:
+        if kwargs:
+            with self._lock:
+                return self._credential.get_token(
+                    *scopes, claims=claims, tenant_id=tenant_id,
+                    enable_cae=enable_cae, **kwargs,
+                )
+        options: TokenRequestOptions = {}
+        if claims is not None:
+            options["claims"] = claims
+        if tenant_id is not None:
+            options["tenant_id"] = tenant_id
+        if enable_cae:
+            options["enable_cae"] = enable_cae
+        token = self.get_token_info(*scopes, options=options)
+        return AccessToken(token.token, token.expires_on)
+
+    def close(self) -> None:
+        with self._lock:
+            self._tokens.clear()
+            close = getattr(self._credential, "close", None)
+            if close is not None:
+                close()
+
+    def __enter__(self) -> CachedCredential:
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self.close()
 
 
 @dataclass(frozen=True)
@@ -113,20 +178,41 @@ class AuthContext:
     source: CredentialSource
     tenant_id: str
 
+    @property
+    def description(self) -> str:
+        return f"source: {self.source}; tenant: {self.tenant_id}"
+
+    def close(self) -> None:
+        close = getattr(self.credential, "close", None)
+        if close is not None:
+            close()
+
+    def __enter__(self) -> AuthContext:
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self.close()
+
 
 def create_auth_context(
     *,
     source: CredentialSource = "azure-cli",
     tenant_id: str | None = None,
     cache_tokens: bool = False,
+    process_timeout: int = PROCESS_TIMEOUT,
 ) -> AuthContext:
     if source not in CREDENTIAL_SOURCES:
         raise ValueError(f"Unknown Azure credential source: {source!r}.")
-    resolved = validate_tenant_id(tenant_id) if tenant_id is not None else _default_tenant(source)
+    if not math.isfinite(process_timeout) or process_timeout <= 0:
+        raise ValueError("Authentication process timeout must be finite and greater than zero.")
+    resolved = (
+        validate_tenant_id(tenant_id) if tenant_id is not None
+        else _default_tenant(source, process_timeout)
+    )
     credential: TokenCredential = (
-        AzurePowerShellCredential(tenant_id=resolved, process_timeout=PROCESS_TIMEOUT)
+        AzurePowerShellCredential(tenant_id=resolved, process_timeout=process_timeout)
         if source == "azure-powershell" else
-        AzureCliCredential(tenant_id=resolved, process_timeout=PROCESS_TIMEOUT)
+        AzureCliCredential(tenant_id=resolved, process_timeout=process_timeout)
     )
     if cache_tokens:
         credential = CachedCredential(credential)

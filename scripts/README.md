@@ -12,9 +12,16 @@ Run the examples from the project root using PowerShell.
 
 ## Setup and billing selection
 
-Install the project's Python requirements. For downloads, sign in using
-`az login` or Azure PowerShell's `Connect-AzAccount`. If both are signed in,
-the Azure CLI session takes precedence. Converters work offline.
+Install the project's Python requirements. For downloads, use an existing
+`az login` sign-in with `--credential-source azure-cli` (default), or
+`Connect-AzAccount` with `--credential-source azure-powershell`.
+PowerShell needs a saved Az context visible to a new process.
+Use `--tenant-id "<tenant-uuid>"` to select a tenant. Otherwise the selected
+source's current default tenant is resolved once, logged and pinned for the run.
+There is no automatic login, context change or fallback between sources.
+Source and tenant selection do not select a particular account within a tenant.
+Authentication subprocesses retain a 60-second timeout. Converters work offline
+and do not accept authentication options.
 
 Your identity needs read access to the selected billing data. Without billing
 IDs, the downloaders list accessible EA accounts and MCA profiles and ask you

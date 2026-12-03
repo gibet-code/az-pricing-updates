@@ -1,6 +1,6 @@
 """Estimate the Standard SSD transaction-cap change effective 3 December 2026.
 
-Authenticate with ``az login`` before running. No usage export or pricesheet
+Authenticate with ``az login`` or ``Connect-AzAccount`` before running. No usage export or pricesheet
 is required. Both cap regimes are replayed against the same workload
 (the last 30 days by default)::
 
@@ -14,13 +14,13 @@ import logging
 
 from rich.console import Console
 from rich.logging import RichHandler
+from core.azure_auth import add_auth_arguments, create_auth_context
 
 from pricing_updates.shared.cli import (
     BUSINESS_ENTITY_HELP, cache_directory, calendar_date as _window_date,
     nonempty_source, subscription_ids as _subscription_ids, xlsx_output,
 )
 from pricing_updates.ssd_cap_change import data, excel, metrics, retail, usage
-from pricing_updates.ssd_cap_change.auth import CachedAzureCliCredential
 from pricing_updates.ssd_cap_change.impact import (
     BUSINESS_ENTITY_METHODS, SUCCESS_STATUSES, transactions_per_io,
 )
@@ -57,7 +57,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Estimate Standard SSD transaction-cap changes from Azure Monitor activity.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "Run az login first. Dates select complete UTC days within 93-day Monitor retention.\n"
+            "Use an existing Azure CLI or PowerShell sign-in. Dates select complete UTC days within 93-day Monitor retention.\n"
             "With usage details, dates must stay inside the observed export bounds.\n"
             f"{BUSINESS_ENTITY_HELP}\n\n"
             "Example:\n"
@@ -68,6 +68,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     scope = parser.add_argument_group("Scope and dates")
     pricing_options = parser.add_argument_group("Pricing and recommendations")
     collection = parser.add_argument_group("Collection and performance")
+    add_auth_arguments(parser.add_argument_group("Authentication"))
     scope.add_argument(
         "--subscriptions", dest="subscription_ids", type=_subscription_ids,
         metavar="ID[,ID...]", help="Inspect selected subscription IDs; default: all accessible.",
@@ -113,8 +114,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "Negative adjustments and ambiguous daily configurations prevent skipping; disabled by default.",
     )
     collection.add_argument(
-        "--azure-cli-timeout", type=int, default=60, metavar="SECONDS",
-        help="Timeout for each Azure CLI token request (default: 60 seconds).",
+        "--auth-process-timeout",
+        type=int, default=60, metavar="SECONDS",
+        help="Timeout for authentication subprocesses for either source (default: 60 seconds).",
     )
     collection.add_argument(
         "--metrics-read-timeout", type=int, default=metrics.DEFAULT_METRICS_READ_TIMEOUT,
@@ -172,8 +174,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--max-workers must be greater than zero")
     if args.limit is not None and args.limit <= 0:
         parser.error("--limit must be greater than zero")
-    if args.azure_cli_timeout <= 0:
-        parser.error("--azure-cli-timeout must be greater than zero")
+    if args.auth_process_timeout <= 0:
+        parser.error("--auth-process-timeout must be greater than zero")
     if args.metrics_read_timeout <= 0:
         parser.error("--metrics-read-timeout must be greater than zero")
     if args.skip_unimpacted_from_usage and args.usage_details is None:
@@ -228,7 +230,12 @@ def main(argv: list[str] | None = None) -> int:
     prices = retail.load_transaction_prices(discovery_currency)
     if args.discount is not None:
         prices = retail.apply_discount(prices, args.discount)
-    with CachedAzureCliCredential(process_timeout=args.azure_cli_timeout) as credential:
+    with create_auth_context(
+        source=args.credential_source, tenant_id=args.tenant_id,
+        process_timeout=args.auth_process_timeout, cache_tokens=True,
+    ) as auth:
+        logger.info("Authentication %s", auth.description)
+        credential = auth.credential
         logger.info("Collecting Standard SSD disk inventory")
         current_inventory = data.RecommendationInventory() if args.recommend_premium else None
         if current_inventory is not None:
@@ -315,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         frame, args.output, excel.ReportContext(
             args.window, subscription_ids=args.subscription_ids,
             tenant_ids=tuple(disk.tenant_id for disk in disks if disk.tenant_id),
+            authentication=f"{auth.description}",
             business_entity_method=args.business_entity_method,
             disk_limit=args.limit,
             query_inactive_disks=args.query_inactive_disks,

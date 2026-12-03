@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 from datetime import date, datetime, timezone
+from core.azure_auth import add_auth_arguments
 
 from pricing_updates.shared.cli import (
     BUSINESS_ENTITY_HELP, cache_directory, calendar_date, nonempty_source,
@@ -29,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     inputs = parser.add_argument_group("Inputs and output")
     scope = parser.add_argument_group("Recommendation scope")
     planning = parser.add_argument_group("Planning and pricing")
+    add_auth_arguments(parser.add_argument_group("Authentication (business-entity pooling only)"))
     inputs.add_argument("--usage-details", required=True, type=nonempty_source, metavar="PATH", help="One complete calendar month of EA/MCA amortized usage; CSV/Parquet file, directory or glob.")
     inputs.add_argument("--pricesheet", required=True, type=nonempty_source, metavar="PATH", help="Customer CSV/Parquet file, directory or glob matching the usage contract/currency and containing RI offers.")
     inputs.add_argument("--output", required=True, type=xlsx_output, metavar="XLSX", help="Excel workbook to create.")
@@ -36,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     scope.add_argument("--subscriptions", type=subscription_ids, metavar="ID[,ID...]", help="Filter usage to selected subscription GUIDs; requires --scope subscriptions. Default: all subscriptions in the export.")
     scope.add_argument(
         "--business-entity-method", choices=tuple(BUSINESS_ENTITY_METHODS), metavar="METHOD",
-        help="Required only with --scope business-entity. Uses available Azure credentials and current hierarchy; unmapped subscriptions are excluded.",
+        help="Required only with --scope business-entity. Uses the selected Azure sign-in and current hierarchy; unmapped subscriptions are excluded.",
     )
     planning.add_argument("--initial-horizon", choices=("1y", "3y"), default="3y", help="Initial workbook planning-horizon selector (default: 3y); both 12- and 36-month comparisons are always calculated.")
     planning.add_argument("--purchase-date", type=calendar_date, metavar="YYYY-MM-DD", default=datetime.now(timezone.utc).date(), help="Scenario purchase date, not a usage filter (default: current UTC date). Must precede 2027-02-01.")
@@ -57,7 +59,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.purchase_date >= date(2027, 2, 1):
         parser.error("--purchase-date must precede 2027-02-01 for the retained reference RI prices.")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-    mapping = entity_mapping(args.business_entity_method)
+    mapping = entity_mapping(
+        args.business_entity_method, source=args.credential_source, tenant_id=args.tenant_id,
+    )
     prepared = prepare(
         args.usage_details, args.pricesheet, args.scope, args.purchase_date,
         mapping=mapping, price_protection=args.price_protection,

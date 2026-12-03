@@ -227,6 +227,7 @@ class ReportContext:
     window: TimeWindow
     subscription_ids: list[str] | None = None
     tenant_ids: tuple[str, ...] = ()
+    authentication: str = "Not provided"
     business_entity_method: str | None = None
     disk_limit: int | None = None
     query_inactive_disks: bool = False
@@ -320,7 +321,7 @@ def _build_report_content(context: ReportContext, *, empty_inventory: bool) -> _
          "No additional hour multiplier. Summary and progress include observed partial subtotals; "
          "failed/unavailable estimates are excluded, not assumed zero."),
         ("Retail Price Reference", "https://prices.azure.com/api/retail/prices"),
-        ("Authentication", "AzureCliCredential: current Azure CLI login tenant"),
+        ("Authentication", context.authentication),
         ("Live Inventory Tenant IDs",
          ", ".join(sorted(set(tenant_ids))) or "Not available from live inventory"),
         ("Requested Subscriptions", ", ".join(subscription_ids) if subscription_ids

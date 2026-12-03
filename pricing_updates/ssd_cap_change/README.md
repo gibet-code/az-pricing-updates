@@ -56,7 +56,7 @@ Follow the [shared setup](../../README.md#installation).
 
 | Input or access | Required | Content |
 | --- | --- | --- |
-| Azure CLI login | Always | Read access to disk inventory and Azure Monitor metrics; Reader on the target subscriptions is a straightforward starting point |
+| Azure CLI or PowerShell sign-in | Always | Read access to disk inventory and Azure Monitor metrics; Reader on the target subscriptions is a straightforward starting point |
 | Azure Retail Prices API | Always | Public pricing and transaction meter identification, including when a customer pricesheet is supplied |
 | Usage details | Optional | EA/MCA usage CSV/Parquet file, directory or glob for historical disk scope and configuration |
 | Customer pricesheet | Optional | EA/MCA CSV/Parquet file, directory or glob for negotiated prices |
@@ -83,7 +83,7 @@ python -m pricing_updates.standard_ssd_transaction_impact `
 ```
 
 Without `--subscriptions`, the tool uses the identity's accessible subscriptions
-in the current Azure CLI tenant. Use `--limit` for a smaller trial run.
+in the selected authentication tenant. Use `--limit` for a smaller trial run.
 
 ## Parameters
 
@@ -92,6 +92,8 @@ in the current Azure CLI tenant. Use `--limit` for a smaller trial run.
 | `--output` | Required | Excel workbook to create; close an existing workbook in Excel before replacing it |
 | `--cache-dir` | Disabled | Reuse parsed local usage and pricesheets; requires `--usage-details` or `--pricesheet` |
 | `--subscriptions` | Accessible subscriptions | Comma-separated subscription GUIDs |
+| `--credential-source` | `azure-cli` | Existing sign-in: `azure-cli` or `azure-powershell`; no source fallback |
+| `--tenant-id` | Selected source's default tenant | Tenant UUID to pin for the run |
 | `--start-date` | Usage start, or 29 days before the end date | Inclusive first UTC day, `YYYY-MM-DD` |
 | `--end-date` | Usage end, or yesterday UTC | Inclusive last UTC day, `YYYY-MM-DD` |
 | `--usage-details` | Disabled | Select historical Standard SSD disks and daily configurations from usage exports |
@@ -105,7 +107,7 @@ in the current Azure CLI tenant. Use `--limit` for a smaller trial run.
 | `--query-inactive-disks` | Disabled | Query metrics instead of inferring zero activity from an inactive disk state; cannot be combined with `--usage-details` |
 | `--limit` | Disabled | Assess the first N disks in resource-ID order; totals cover only those disks |
 | `--max-workers` | `8` | Maximum concurrent metric batches |
-| `--azure-cli-timeout` | `60` | Timeout in seconds for each Azure CLI token request |
+| `--auth-process-timeout` | `60` | Timeout in seconds for authentication subprocesses for either source |
 | `--metrics-read-timeout` | `120` | HTTP read timeout in seconds for Monitor requests |
 
 Dates must select completed UTC days within **93-day Monitor retention**.
@@ -185,8 +187,14 @@ authentication, pricing or workbook errors are reported as failures.
 
 ## Azure login and caching
 
-Run `az login` before collection. Azure CLI credentials are reused during a run.
-If token acquisition is slow, increase `--azure-cli-timeout`; a timeout alone
+Use `az login` with `--credential-source azure-cli` (default), or
+`Connect-AzAccount` with `--credential-source azure-powershell`. PowerShell needs
+a saved Az context visible to a new process. Supply `--tenant-id "<tenant-uuid>"`
+or let the helper resolve, log and pin the selected source's default tenant.
+No automatic login, context switching or source fallback occurs.
+The same credential and concurrency-safe token cache are reused during a run;
+the workbook records the resolved source and tenant.
+If token acquisition is slow, increase `--auth-process-timeout`; a timeout alone
 does not prove the login expired. Increase `--metrics-read-timeout` for slow
 Monitor responses. Unresolved API errors are reported, not treated as zero activity.
 
