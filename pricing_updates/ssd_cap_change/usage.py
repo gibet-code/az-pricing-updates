@@ -26,6 +26,11 @@ DISK_ID = re.compile(
     r"^/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\.Compute/disks/([^/]+)$",
     re.IGNORECASE,
 )
+MANAGED_DEVOPS_POOL_ID = re.compile(
+    r"/subscriptions/[^/]+/resourceGroups/[^/]+/providers/"
+    r"Microsoft\.DevOpsInfrastructure/pools/[^/]+",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -102,10 +107,19 @@ def load_usage_inventory(
     identifiable_meter = frame["MeterName"].astype("string").str.match(CAPACITY, na=False) | frame[
         "MeterName"
     ].astype("string").str.match(TRANSACTIONS, na=False)
-    if (
+    standard_usage = (
         frame["MeterSubCategory"].astype("string").str.lower().eq(STANDARD_SSD)
-        & identifiable_meter & ~valid_ids
-    ).any():
+        & identifiable_meter
+    )
+    pool_ids = frame["Key"].str.fullmatch(MANAGED_DEVOPS_POOL_ID, na=False)
+    excluded_pool_rows = int((standard_usage & pool_ids).sum())
+    if excluded_pool_rows:
+        logger.warning(
+            "Excluded %d Standard SSD usage rows attributed to Managed DevOps Pools; "
+            "pool charges are not included in the per-disk assessment or Premium recommendations.",
+            excluded_pool_rows,
+        )
+    if (standard_usage & ~valid_ids & ~pool_ids).any():
         raise ValueError("Standard SSD usage contains missing or invalid disk resource IDs")
     frame = frame.loc[valid_ids].copy()
     standard = frame["MeterSubCategory"].astype("string").str.lower().eq(STANDARD_SSD)
